@@ -36,6 +36,7 @@ from tcg_api.analysis.images import ImageQuality
 from tcg_api.app import create_app
 from tcg_api.config import get_settings
 from tcg_api.database import get_engine, get_session_factory
+from tcg_api.economics import results as economics_results
 from tcg_api.economics.store import EconomicConfiguration
 from tcg_api.market.snapshots import generate_snapshot
 from tcg_api.routers import economics
@@ -413,7 +414,9 @@ def configuration_for(
 
 def test_graded_prices_key_one_companys_ladder_and_find_the_raw_price() -> None:
     """`GET /cards/{id}/market`'s keying, one company at a time; the raw price is shared."""
-    graded, raw = economics._graded_prices(OBSERVATIONS, "psa", at=AT, stale_after=STALE_AFTER)
+    graded, raw = economics_results._graded_prices(
+        OBSERVATIONS, "psa", at=AT, stale_after=STALE_AFTER
+    )
 
     assert set(graded) == {TEN, NINE}
     assert graded[TEN].value == Money.of("300.00")
@@ -422,7 +425,9 @@ def test_graded_prices_key_one_companys_ladder_and_find_the_raw_price() -> None:
 
 
 def test_another_companys_prices_do_not_leak_into_a_ladder() -> None:
-    graded, _ = economics._graded_prices(OBSERVATIONS, "bgs", at=AT, stale_after=STALE_AFTER)
+    graded, _ = economics_results._graded_prices(
+        OBSERVATIONS, "bgs", at=AT, stale_after=STALE_AFTER
+    )
 
     assert set(graded) == {NINE_POINT_FIVE}
 
@@ -431,7 +436,7 @@ def test_a_prices_confidence_is_discounted_for_its_age() -> None:
     """#55: age is a question asked at the moment of the request, and it is asked here."""
     old = (observation("300.00", company="psa", grade=TEN, age=timedelta(days=60)),)
 
-    graded, _ = economics._graded_prices(old, "psa", at=AT, stale_after=STALE_AFTER)
+    graded, _ = economics_results._graded_prices(old, "psa", at=AT, stale_after=STALE_AFTER)
 
     assert graded[TEN].confidence.value < 0.9
 
@@ -440,7 +445,7 @@ def test_outlooks_follow_the_configuration_and_keep_a_refusal_apart() -> None:
     """Filtered to the configured companies on read, in their order; a refusal is not an outlook."""
     stored = document(bgs=REFUSED, psa=PSA_ENTRY, tag=PSA_ENTRY)
 
-    outlooks, refusals = economics._outlooks(
+    outlooks, refusals = economics_results._outlooks(
         stored, configuration_for("bgs", "psa"), OBSERVATIONS, at=AT, stale_after=STALE_AFTER
     )
 
@@ -454,7 +459,7 @@ def test_outlooks_follow_the_configuration_and_keep_a_refusal_apart() -> None:
 
 def test_no_snapshot_answers_with_the_engines_own_reasons() -> None:
     """No price is an admission the engine already makes; nothing here fills one in."""
-    outlooks, _ = economics._outlooks(
+    outlooks, _ = economics_results._outlooks(
         document(psa=PSA_ENTRY), configuration_for("psa"), (), at=AT, stale_after=STALE_AFTER
     )
 
@@ -469,7 +474,7 @@ def test_a_malformed_stored_distribution_is_refused_rather_than_served() -> None
     broken = {**PSA_ENTRY, "distribution": {"10": 0.7, "9": 0.7}}
 
     with pytest.raises(InvalidGradeDistribution):
-        economics._outlooks(
+        economics_results._outlooks(
             document(psa=broken), configuration_for("psa"), (), at=AT, stale_after=STALE_AFTER
         )
 
@@ -484,7 +489,7 @@ def test_a_malformed_stored_distribution_is_refused_rather_than_served() -> None
 
 def test_freshness_reads_the_ages_and_the_weakest_confidence_of_one_companys_prices() -> None:
     """Spec §38's two numbers, per company: how old, and how far trusted."""
-    fresh = economics._freshness(OBSERVATIONS, "psa", at=AT, stale_after=STALE_AFTER)
+    fresh = economics_results._freshness(OBSERVATIONS, "psa", at=AT, stale_after=STALE_AFTER)
 
     assert fresh.raw_age == timedelta(0)
     assert fresh.graded_age == timedelta(0)
@@ -496,7 +501,9 @@ def test_the_graded_age_is_the_oldest_price_on_the_ladder_never_a_mean() -> None
     old_ten = observation("300.00", company="psa", grade=TEN, age=timedelta(days=60))
     fresh_nine = observation("120.00", company="psa", grade=NINE)
 
-    fresh = economics._freshness((fresh_nine, old_ten), "psa", at=AT, stale_after=STALE_AFTER)
+    fresh = economics_results._freshness(
+        (fresh_nine, old_ten), "psa", at=AT, stale_after=STALE_AFTER
+    )
 
     assert fresh.graded_age == timedelta(days=60)
     assert fresh.raw_age is None
@@ -506,7 +513,7 @@ def test_the_graded_age_is_the_oldest_price_on_the_ladder_never_a_mean() -> None
 
 
 def test_a_company_with_no_ladder_has_no_graded_age_but_keeps_the_raw_price() -> None:
-    fresh = economics._freshness(OBSERVATIONS, "tag", at=AT, stale_after=STALE_AFTER)
+    fresh = economics_results._freshness(OBSERVATIONS, "tag", at=AT, stale_after=STALE_AFTER)
 
     assert fresh.raw_age == timedelta(0)
     assert fresh.graded_age is None
@@ -514,7 +521,7 @@ def test_a_company_with_no_ladder_has_no_graded_age_but_keeps_the_raw_price() ->
 
 
 def test_nothing_priced_is_nothing_aged() -> None:
-    assert economics._freshness((), "psa", at=AT, stale_after=STALE_AFTER) == UNPRICED
+    assert economics_results._freshness((), "psa", at=AT, stale_after=STALE_AFTER) == UNPRICED
 
 
 def test_an_unpriced_company_carries_null_ages_and_confidence() -> None:
@@ -555,13 +562,16 @@ def test_image_quality_is_the_weakest_photograph() -> None:
         ImageQuality("front", 0.6, "poor", None, "b" * 64),
     ]
 
-    assert economics._image_quality(images) == Confidence(0.6)
+    assert economics_results._image_quality(images) == Confidence(0.6)
 
 
 def test_image_quality_is_absent_when_no_photograph_was_assessed() -> None:
     """A photograph nobody assessed is not a good one (spec §2.7)."""
-    assert economics._image_quality([ImageQuality("front", None, None, None, "a" * 64)]) is None
-    assert economics._image_quality([]) is None
+    assert (
+        economics_results._image_quality([ImageQuality("front", None, None, None, "a" * 64)])
+        is None
+    )
+    assert economics_results._image_quality([]) is None
 
 
 def test_a_refused_company_joins_the_unranked_beside_the_engines_admissions() -> None:
@@ -570,7 +580,9 @@ def test_a_refused_company_joins_the_unranked_beside_the_engines_admissions() ->
         [outlook_for("psa")], strategy_for("expected_profit"), image_quality=Confidence(0.9)
     )
 
-    merged = economics._with_refusals(answer, {"bgs": InsufficientInformation("model_declined")})
+    merged = economics_results._with_refusals(
+        answer, {"bgs": InsufficientInformation("model_declined")}
+    )
 
     assert isinstance(answer.comparison, CompanyComparison)
     assert isinstance(merged.comparison, CompanyComparison)
@@ -592,7 +604,9 @@ def test_refusals_leave_an_admission_comparison_alone() -> None:
         image_quality=Confidence(0.9),
     )
 
-    merged = economics._with_refusals(answer, {"bgs": InsufficientInformation("model_declined")})
+    merged = economics_results._with_refusals(
+        answer, {"bgs": InsufficientInformation("model_declined")}
+    )
 
     assert merged is answer
 
@@ -602,7 +616,7 @@ def test_no_refusal_leaves_the_recommendation_untouched() -> None:
         [outlook_for("psa")], strategy_for("expected_profit"), image_quality=Confidence(0.9)
     )
 
-    assert economics._with_refusals(answer, {}) is answer
+    assert economics_results._with_refusals(answer, {}) is answer
 
 
 # ---------------------------------------------------------------------------

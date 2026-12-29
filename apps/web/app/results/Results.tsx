@@ -1,15 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
 import { proportionToPercent } from "@/lib/amount-input";
-import { currentAnalysis } from "@/lib/analysis-session";
-import { isFailed, isTerminal, stepCopy } from "@/lib/analysis-state";
 import {
-  getGradingCompanies,
-  readAnalysis,
-  readResults,
   type AnalysisResponse,
   type CompanyEconomicsResponse,
   type GradingCompanyResponse,
@@ -28,7 +23,7 @@ import {
   reasonCopy,
   signedAmount,
 } from "@/lib/results-copy";
-import { classifyResultsFailure, type ResultsFailure } from "@/lib/results-errors";
+import { type ResultsFailure } from "@/lib/results-errors";
 
 import { CompanyComparison } from "./CompanyComparison";
 import { ConditionAssessment } from "./ConditionAssessment";
@@ -36,142 +31,24 @@ import { Fact } from "./Fact";
 import { FeedbackOffer } from "./FeedbackOffer";
 import { GradeDistribution } from "./GradeDistribution";
 import styles from "./page.module.css";
-
-/**
- * The first pause between polls — `/analyze`'s cadence at the gate. Each pause
- * after it doubles, up to the cap; the numbers are `docs/observability.md`'s
- * (#267), and the cap is for a tab left open, not for the request.
- */
-const POLL_INTERVAL_MS = 1_000;
-const POLL_INTERVAL_CAP_MS = 10_000;
-/**
- * How long the screen waits in total before it stops and says so: the run's
- * hard time limit. A row still unfinished past it has been killed or is between
- * retries, and neither is worth a spinner.
- */
-const POLL_BUDGET_MS = 120_000;
+import { useResultsPolling } from "./useResultsPolling";
 
 type ImageQuality = AnalysisResponse["images"][number];
-
-type State =
-  | { readonly status: "no_analysis" }
-  /** Not finished; `step` is what the analysis is doing, in words. */
-  | { readonly status: "working"; readonly step: string }
-  /** Polled to the budget and still not finished. A screen state, never §65's (#271). */
-  | { readonly status: "stuck" }
-  | { readonly status: "failed"; readonly analysis: AnalysisResponse }
-  | { readonly status: "unavailable"; readonly failure: ResultsFailure }
-  | {
-      readonly status: "ready";
-      readonly results: ResultsResponse;
-      readonly analysis: AnalysisResponse;
-      readonly companies: readonly GradingCompanyResponse[];
-    };
 
 /**
  * The results screen — spec §49, issue #246 and the three that filled it in.
  *
  * **The analysis is read first, and the results once.** `GET /analyses/{id}` is
- * the endpoint §65 says a client polls, and `completed` — which the
- * configuration write reaches (#244) — means every input the results need is
- * recorded. Arriving from `/configure` the first read already says so, so the
- * poll is for a reload, a direct arrival and for `failed`. It starts at the
- * `/analyze` cadence, doubles to a ten-second cap, and stops on a terminal
- * state, when the screen is left, or at the two-minute budget — the run's hard
- * limit (`docs/observability.md`) — where the screen says the analysis is
- * stuck and offers the poll again; the `AbortController` covers every request
- * and the sleep timer is cleared, so nothing sets state after unmount.
+ * polled by {@link useResultsPolling} until terminal, then
+ * `GET /analyses/{id}/results` is loaded once alongside company names.
  *
  * **Two states that must never collapse.** `recommendation: null` is "nobody
  * has asked" — no configuration, or no stored prediction — and
  * `recommended_action: "insufficient_information"` is "asked, and the data did
- * not support an answer" (#65). The V1 answer is always the second, on
- * `grade_confidence_below_threshold` (0.35 against 0.50, #228), and this screen
- * shows it as an admission with its numbers rather than hiding it or inventing
- * a verdict; the companies' figures stay below it, not behind it.
- *
- * **`failed` is explained from the record.** The poll carries `failure:
- * {code, reason}`, the fact the worker stored in the same statement as the
- * state (#265), and the reason's sentence is `lib/results-copy`'s; nothing here
- * infers one from `images[]`. When the reason is the gate's, the refused sides
- * and their faults are named beside it — those are facts about the photographs,
- * not a second reading of why.
- *
- * Everything an amount is stays the decimal string the wire carried, prefixed
- * with the currency (#66); nothing here is a total (#58); and display names come
- * from `GET /grading-companies`, falling back to the slug when that list cannot
- * be read — a courtesy, not a gate, because the figures do not depend on it.
+ * not support an answer" (#65).
  */
 export function Results() {
-  const [state, setState] = useState<State>({
-    status: "working",
-    step: "Looking up the analysis.",
-  });
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    // Read in an effect rather than in `useState`: `sessionStorage` does not
-    // exist while Next prerenders this, and a first render that disagreed with
-    // the browser's would be a hydration mismatch.
-    const analysisId = currentAnalysis();
-    if (analysisId === null) {
-      setState({ status: "no_analysis" });
-      return;
-    }
-
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const pause = (ms: number) =>
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, ms);
-      });
-
-    setState({ status: "working", step: "Looking up the analysis." });
-
-    // A listing that fails leaves the slugs on screen; it does not hold the
-    // figures back.
-    const companies = getGradingCompanies(signal).then(
-      (listing) => listing.companies,
-      (): readonly GradingCompanyResponse[] => [],
-    );
-
-    (async () => {
-      let analysis = await readAnalysis(analysisId, signal);
-      // `waited` is the sum of the pauses, not the clock: what the budget bounds
-      // is how long this screen keeps asking, and a request's own duration is
-      // the service's to answer for.
-      let delay = POLL_INTERVAL_MS;
-      let waited = 0;
-      while (!isTerminal(analysis.status)) {
-        if (waited >= POLL_BUDGET_MS) {
-          setState({ status: "stuck" });
-          return;
-        }
-        setState({ status: "working", step: stepCopy(analysis.status) });
-        await pause(delay);
-        waited += delay;
-        delay = Math.min(delay * 2, POLL_INTERVAL_CAP_MS);
-        analysis = await readAnalysis(analysisId, signal);
-      }
-      if (isFailed(analysis.status)) {
-        setState({ status: "failed", analysis });
-        return;
-      }
-      setState({ status: "working", step: stepCopy(analysis.status) });
-      const results = await readResults(analysisId, signal);
-      setState({ status: "ready", results, analysis, companies: await companies });
-    })().catch((error: unknown) => {
-      if (!signal.aborted) {
-        setState({ status: "unavailable", failure: classifyResultsFailure(error) });
-      }
-    });
-
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [attempt]);
+  const { state, retry } = useResultsPolling();
 
   switch (state.status) {
     case "no_analysis":
@@ -183,16 +60,11 @@ export function Results() {
         </p>
       );
     case "stuck":
-      return <Stuck onRetry={() => setAttempt((previous) => previous + 1)} />;
+      return <Stuck onRetry={retry} />;
     case "failed":
       return <Failed analysis={state.analysis} />;
     case "unavailable":
-      return (
-        <Unavailable
-          failure={state.failure}
-          onRetry={() => setAttempt((previous) => previous + 1)}
-        />
-      );
+      return <Unavailable failure={state.failure} onRetry={retry} />;
     case "ready":
       return <Ready {...state} />;
   }

@@ -1,5 +1,5 @@
 /**
- * Validated environment configuration for the web app.
+ * Validated environment configuration for the internal annotation tool.
  *
  * The counterpart to `services/api/src/tcg_api/config.py`: one module that
  * knows every variable, so nothing else reads `process.env` directly and every

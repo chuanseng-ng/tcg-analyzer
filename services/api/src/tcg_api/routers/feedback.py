@@ -42,6 +42,8 @@ from tcg_api.analysis.sessions import (
     read_grade_predictions,
 )
 from tcg_api.config import Settings, get_settings
+from tcg_api.dependencies import analysis_session, owned_analysis
+from tcg_api.economics.results import compute_results
 from tcg_api.errors import ApiError, ErrorCode, ErrorResponse
 from tcg_api.feedback.store import (
     FeedbackRecord,
@@ -52,8 +54,6 @@ from tcg_api.feedback.store import (
     verify_answer,
 )
 from tcg_api.rate_limit import analysis_rate_limit
-from tcg_api.routers.analyses import analysis_session
-from tcg_api.routers.economics import compute_results, owned_analysis
 
 router = APIRouter(tags=["feedback"])
 

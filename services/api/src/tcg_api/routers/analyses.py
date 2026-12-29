@@ -58,7 +58,7 @@ than after a multipart parser has already spooled whatever was sent.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any, Final, Literal
@@ -76,7 +76,6 @@ from tcg_domain.image_quality import ConditionVerdict, GateRefusal, QualityCondi
 from tcg_domain.repository import CardRepository
 from tcg_shared.storage import ObjectStorage, StorageError, StorageKey, generate_key
 
-from tcg_api.analysis.failures import FailureReason
 from tcg_api.analysis.image_validation import InvalidImage, ValidatedImage, validate_image
 from tcg_api.analysis.images import (
     UPLOAD_NAMESPACE,
@@ -88,6 +87,7 @@ from tcg_api.analysis.images import (
     v1_sides_present,
 )
 from tcg_api.analysis.jobs import JobQueueUnavailable, enqueue_analysis
+from tcg_api.analysis.responses import FailureResponse, failure_of
 from tcg_api.analysis.sessions import (
     AnalysisRecord,
     AnalysisStoreUnavailable,
@@ -100,11 +100,14 @@ from tcg_api.analysis.sessions import (
 )
 from tcg_api.analysis.state import transition
 from tcg_api.config import get_settings
-from tcg_api.database import get_session_factory
+from tcg_api.dependencies import (
+    SESSION_COOKIE,
+    analysis_session,
+    card_repository,
+    object_storage,
+)
 from tcg_api.errors import ApiError, ErrorCode, ErrorResponse
 from tcg_api.rate_limit import analysis_rate_limit
-from tcg_api.routers.cards import card_repository
-from tcg_api.storage import get_object_storage
 from tcg_api.version import application_version
 
 __all__ = [
@@ -112,10 +115,12 @@ __all__ = [
     "AnalysisResponse",
     "AnalysisRunResponse",
     "CardConfirmationRequest",
+    "FailureResponse",
     "ImageResponse",
     "ReproducibilityResponse",
     "UploadSide",
     "analysis_session",
+    "failure_of",
     "object_storage",
     "router",
 ]
@@ -123,10 +128,6 @@ __all__ = [
 logger = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/analyses", tags=["analyses"])
-
-#: The cookie the anonymous session token rides in. Named for what it is; it
-#: carries no information beyond an opaque token.
-SESSION_COOKIE: Final = "tcg_session"
 
 #: Reaching the database at all failed. `provider_error` with a `details.reason`,
 #: on the same terms `GET /cards/{id}` reports an unreachable catalog.
@@ -342,38 +343,6 @@ class ReproducibilityResponse(BaseModel):
     )
 
 
-class FailureResponse(BaseModel):
-    """Why a `failed` analysis failed — #265, spec §66, §54.
-
-    A stored fact, never a guess: written by the worker in the same statement
-    as the move to `failed`, and never re-derived from the photographs by any
-    consumer. No message and no exception text travel with it.
-    """
-
-    code: ErrorCode = Field(
-        description=(
-            "Spec §66's code — only ever `image_quality_failure`, when the §19 "
-            "gate refused a photograph (the one failure the user can fix), or "
-            "`analysis_failed`, for everything else. The taxonomy stays closed "
-            "at eight (ADR 0005); the reason is the second field, not a code."
-        ),
-        examples=["image_quality_failure"],
-    )
-    reason: FailureReason = Field(
-        description=(
-            "The closed vocabulary of why: `unusable_photograph`, "
-            "`catalog_unavailable`, `grading_rules_unavailable`, "
-            "`image_store_unavailable`, `model_failed` (a grading model *raised*, "
-            "or the stored condition assessment was one the domain refused — a "
-            "model that declined is a stored refusal, not a failure), "
-            "`job_dead_lettered` (the runner gave up on something with no name "
-            "here), and `timed_out` / `stalled`, reserved for the bounding "
-            "issue and written by nobody yet."
-        ),
-        examples=["unusable_photograph"],
-    )
-
-
 class AnalysisResponse(BaseModel):
     """One analysis, as the API reports it.
 
@@ -508,20 +477,6 @@ class ImageResponse(BaseModel):
             "`POST /analyses/{id}/run` requires."
         ),
         examples=["uploading"],
-    )
-
-
-def failure_of(record: AnalysisRecord) -> FailureResponse | None:
-    """The stored failure, or `None` on a row that has not failed.
-
-    The two columns are `NULL` together or set together — the table's CHECK —
-    so one test on either is the whole question. Shared with the results
-    route, which serves the same fact.
-    """
-    if record.failure_code is None or record.failure_reason is None:
-        return None
-    return FailureResponse(
-        code=ErrorCode(record.failure_code), reason=FailureReason(record.failure_reason)
     )
 
 
@@ -674,41 +629,6 @@ def _catalog_unreachable() -> ApiError:
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         details={"reason": "catalog_unreachable"},
     )
-
-
-async def analysis_session() -> AsyncIterator[AsyncSession]:
-    """Yield a database session for one request. A dependency so tests can override it.
-
-    Building the factory sits inside the guard for the reason `card_repository`
-    gives: it reads `TCG_API_DATABASE_URL`, and an unset or malformed value
-    should be the same 503 as an unreachable database rather than a 500. A
-    deployment with no database cannot start an analysis, which is not something
-    unexpected having happened.
-    """
-    try:
-        factory = get_session_factory()
-    except Exception as error:
-        logger.warning("analysis.session_factory_unavailable", exc_info=True)
-        raise _unreachable() from error
-
-    async with factory() as session:
-        yield session
-
-
-async def object_storage() -> ObjectStorage:
-    """Yield the object store for one request. A dependency so tests can override it.
-
-    Construction sits inside the guard for the reason `analysis_session` gives:
-    `get_object_storage` reads the `TCG_API_STORAGE_*` variables, and an unset
-    bucket or key should be the same 503 as an unreachable store rather than a
-    500. A deployment with no bucket cannot accept a photograph, which is not
-    something unexpected having happened.
-    """
-    try:
-        return get_object_storage()
-    except Exception as error:
-        logger.warning("analysis.object_storage_unavailable", exc_info=True)
-        raise _images_unreachable() from error
 
 
 @router.post(

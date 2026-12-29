@@ -51,8 +51,7 @@ client more.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
@@ -72,7 +71,6 @@ from tcg_domain.annotation import (
     EdgeRegion,
     SurfaceLabel,
 )
-from tcg_domain.catalog import CardId
 from tcg_domain.condition import (
     Centering,
     ConditionAssessment,
@@ -81,51 +79,37 @@ from tcg_domain.condition import (
     SurfaceAssessment,
 )
 from tcg_domain.confidence import Confidence, InsufficientInformation, Uncertain
-from tcg_domain.distribution import GradeDistribution
-from tcg_domain.errors import CatalogUnavailable, InvalidMoney
-from tcg_domain.grade import Grade
+from tcg_domain.errors import InvalidMoney
 from tcg_domain.money import Money
 from tcg_economic_engine import (
     CompanyComparison,
     CompanyOutlook,
     CostConfiguration,
     EconomicEngineError,
-    GradedPrice,
     Recommendation,
     SellingFee,
-    company_outlook,
-    recommend,
     strategy_for,
 )
 from tcg_grading_companies.companies import ADAPTERS
-from tcg_market_data import MarketSnapshot, PriceObservation, price_age, price_confidence
 
-from tcg_api.analysis.images import ImageQuality, read_quality
+from tcg_api.analysis.responses import FailureResponse, failure_of
 from tcg_api.analysis.sessions import (
-    AnalysisRecord,
     AnalysisStoreUnavailable,
-    read_analysis,
     read_condition,
-    read_grade_predictions,
-    resolve_session,
 )
-from tcg_api.catalog.cards import PostgresCardRepository
 from tcg_api.config import Settings, get_settings
+from tcg_api.dependencies import analysis_session, owned_analysis
+from tcg_api.economics.results import (
+    PriceFreshness,
+    compute_results,
+)
 from tcg_api.economics.store import (
     EconomicConfiguration,
     EconomicConfigurationUnavailable,
     create_configuration,
-    read_configuration,
 )
 from tcg_api.errors import ApiError, ErrorCode, ErrorResponse
-from tcg_api.market.snapshots import MarketSnapshotUnavailable, get_snapshot, resolve_prices
 from tcg_api.rate_limit import analysis_rate_limit
-from tcg_api.routers.analyses import (
-    SESSION_COOKIE,
-    FailureResponse,
-    analysis_session,
-    failure_of,
-)
 
 logger = structlog.get_logger(__name__)
 
@@ -1301,200 +1285,6 @@ def _condition(document: Mapping[str, Any]) -> ConditionResponse:
 
 
 # ---------------------------------------------------------------------------
-# Stored document → engine
-# ---------------------------------------------------------------------------
-# Pure over #227's document, a configuration and a snapshot's observations, so
-# the rules — filtered on read, never re-predicted, a refusal kept apart, a
-# missing price left missing — are tested without a database.
-
-
-def _ladder(
-    observations: tuple[PriceObservation, ...], company: str
-) -> tuple[tuple[PriceObservation, ...], PriceObservation | None]:
-    """One company's graded observations and the card's raw one.
-
-    `GET /cards/{id}/market`'s keying, one company at a time; the raw price is
-    the same for every company. Both `_graded_prices` and `_freshness` read
-    through this, so the ages a user sees describe exactly the prices the
-    figures were computed from.
-    """
-    graded = tuple(
-        observation
-        for observation in observations
-        if observation.grading_company == company and observation.grade is not None
-    )
-    raw = next(
-        (observation for observation in observations if observation.grading_company is None),
-        None,
-    )
-    return graded, raw
-
-
-def _graded_prices(
-    observations: tuple[PriceObservation, ...],
-    company: str,
-    *,
-    at: datetime,
-    stale_after: timedelta,
-) -> tuple[dict[Grade, GradedPrice], GradedPrice | None]:
-    """One company's ladder and the raw price, as the engine takes them.
-
-    The confidence is #55's, discounted for age at the moment of asking — which
-    is what makes this route's `no-store` true rather than cautious.
-    """
-
-    def priced(observation: PriceObservation) -> GradedPrice:
-        return GradedPrice(
-            observation.price,
-            price_confidence(observation, at=at, stale_after=stale_after),
-        )
-
-    graded, raw = _ladder(observations, company)
-    return (
-        {
-            # `_ladder` already dropped the raw observation; the guard is what
-            # narrows `Grade | None` to `Grade` for the dict's key type.
-            observation.grade: priced(observation)
-            for observation in graded
-            if observation.grade is not None
-        },
-        None if raw is None else priced(raw),
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class PriceFreshness:
-    """Spec §38's `price_age` and `price_confidence` for one company's prices — #262.
-
-    Args:
-        raw_age: How long before the moment of asking the ungraded price was
-            observed; `None` when the snapshot held none.
-        graded_age: The **oldest** of this company's graded prices, never a
-            mean — the mean would hide exactly the gap §38 names. `None` when
-            the snapshot held no price for any of its grades.
-        confidence: The **weakest** of the age-discounted price confidences
-            the engine was handed — raw and graded together. Each entered the
-            figures' own confidence in the engine's way (a probability-weighted
-            sum over the ladder, a floor for the raw price); this is reported,
-            never applied again. `None` when nothing was priced.
-    """
-
-    raw_age: timedelta | None
-    graded_age: timedelta | None
-    confidence: Confidence | None
-
-
-def _freshness(
-    observations: tuple[PriceObservation, ...],
-    company: str,
-    *,
-    at: datetime,
-    stale_after: timedelta,
-) -> PriceFreshness:
-    """How old one company's prices are, and how far the weakest is trusted.
-
-    Read through `_ladder` at the same `at` and `stale_after` as
-    `_graded_prices`, so the age beside a figure and the confidence inside it
-    describe the same prices at the same moment.
-
-    ponytail: the oldest is over the company's whole ladder in the snapshot,
-    which under ADR 0011's full-ladder distributions is exactly the set the
-    expectation used. A bucketed distribution would resolve one covered price
-    and this would still count every covered one — over-stating the age, never
-    under-stating it. The upgrade is the engine reporting which prices it used.
-    """
-    graded, raw = _ladder(observations, company)
-    priced = (*graded, *(() if raw is None else (raw,)))
-    return PriceFreshness(
-        raw_age=None if raw is None else price_age(raw, at=at),
-        graded_age=(
-            None if not graded else max(price_age(observation, at=at) for observation in graded)
-        ),
-        confidence=(
-            None
-            if not priced
-            else min(
-                price_confidence(observation, at=at, stale_after=stale_after)
-                for observation in priced
-            )
-        ),
-    )
-
-
-def _outlooks(
-    document: Mapping[str, Any],
-    configuration: EconomicConfiguration,
-    observations: tuple[PriceObservation, ...],
-    *,
-    at: datetime,
-    stale_after: timedelta,
-) -> tuple[tuple[CompanyOutlook, ...], dict[str, InsufficientInformation]]:
-    """#227's document, filtered to the configured companies on read.
-
-    Never re-predicted: an entry is what the worker stored at the claim, and the
-    only thing done to it is rehydration through `GradeDistribution.from_mapping`
-    — spec §63 again, at the read boundary, so a document that does not sum to 1
-    raises rather than being served. A refused entry is kept apart wearing its
-    stored reason; an absent one is neither a refusal nor a prediction, and the
-    `KeyError` is the corrupt record it is. `model_confidence` is what the engine
-    takes as `distribution_confidence` — never the distribution's own spread.
-    """
-    predictions = document["predictions"]
-    outlooks: list[CompanyOutlook] = []
-    refusals: dict[str, InsufficientInformation] = {}
-    for company in configuration.companies:
-        entry = predictions[company]
-        if "insufficient_information" in entry:
-            refusals[company] = InsufficientInformation(entry["insufficient_information"])
-            continue
-        graded, raw = _graded_prices(observations, company, at=at, stale_after=stale_after)
-        outlooks.append(
-            company_outlook(
-                company,
-                GradeDistribution.from_mapping(entry["distribution"]),
-                graded,
-                raw,
-                configuration.acquisition_cost,
-                configuration.costs,
-                distribution_confidence=Confidence(entry["model_confidence"]),
-            )
-        )
-    return tuple(outlooks), refusals
-
-
-def _image_quality(images: Iterable[ImageQuality]) -> Confidence | None:
-    """The weakest photograph's verdict, or `None` when none was assessed.
-
-    §44's one confidence is a minimum, never a product, and the same rule holds
-    across the two sides. `None` rather than a fabricated zero: a photograph
-    nobody assessed is not a bad one either (spec §2.7), and the caller answers
-    `null` — nobody has asked — instead of an admission nothing measured.
-    """
-    scores = [image.quality_score for image in images if image.quality_score is not None]
-    return None if not scores else Confidence(min(scores))
-
-
-def _with_refusals(
-    recommendation: Recommendation, refusals: Mapping[str, InsufficientInformation]
-) -> Recommendation:
-    """Put the companies whose model refused beside the engine's own unranked.
-
-    §43's rule, one layer up: an undefined figure is unranked with its reason,
-    never sorted last and never dropped. Nothing is recomputed — the order and
-    the winner are the engine's. When nothing at all could be ranked the
-    comparison is the engine's admission and stays so; `ResultsResponse.refused`
-    is what carries the per-company reasons then (#238).
-    """
-    comparison = recommendation.comparison
-    if not refusals or not isinstance(comparison, CompanyComparison):
-        return recommendation
-    return replace(
-        recommendation,
-        comparison=replace(comparison, unranked={**comparison.unranked, **refusals}),
-    )
-
-
-# ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
 
@@ -1511,25 +1301,6 @@ def _unreachable(reason: str, message: str) -> ApiError:
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         details={"reason": reason},
     )
-
-
-async def owned_analysis(db: AsyncSession, request: Request, analysis_id: UUID) -> AnalysisRecord:
-    """The analysis, if this session started it. The same 404 for all four misses.
-
-    Public because `routers/feedback.py` mints a return code over an analysis
-    and must scope it identically — one reading of "whose analysis is this",
-    rather than two that could drift.
-    """
-    try:
-        session_id = await resolve_session(db, request.cookies.get(SESSION_COOKIE))
-        record = None if session_id is None else await read_analysis(db, analysis_id, session_id)
-    except AnalysisStoreUnavailable as error:
-        logger.warning("economics.analysis_could_not_be_read", exc_info=True)
-        raise _unreachable("analysis_store_unreachable", _UNREACHABLE) from error
-
-    if record is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, _NOT_FOUND)
-    return record
 
 
 @router.post(
@@ -1665,172 +1436,6 @@ async def configure_economics(
         acquisition_cost_supplied=stored.acquisition_cost is not None,
     )
     return _configuration(stored)
-
-
-async def _load_predictions(
-    db: AsyncSession,
-    record: AnalysisRecord,
-    configuration: EconomicConfiguration,
-    snapshot: MarketSnapshot | None,
-    *,
-    at: datetime,
-    stale_after: timedelta,
-) -> (
-    tuple[tuple[CompanyOutlook, ...], dict[str, InsufficientInformation], dict[str, PriceFreshness]]
-    | None
-):
-    """Every configured company's figures and price ages, or `None` if the step never ran.
-
-    Reads what the worker stored (#227) and the prices the analysis's own
-    snapshot holds for its confirmed card — never a provider (ADR 0006), never
-    today's cut. An analysis with no snapshot still answers, with the engine's
-    own refusals: M4's ingestion is blocked on a subscription and this route
-    does not wait for it. The three reads raise three distinct 503 reasons, so
-    an operator learns which statement failed rather than guessing from the path.
-    """
-    try:
-        document = await read_grade_predictions(db, record.id)
-    except AnalysisStoreUnavailable as error:
-        logger.warning("economics.predictions_could_not_be_read", exc_info=True)
-        raise _unreachable("analysis_store_unreachable", _UNREACHABLE) from error
-    if document is None:
-        return None
-
-    observations: tuple[PriceObservation, ...] = ()
-    if snapshot is not None and record.card_id is not None:
-        try:
-            card = await PostgresCardRepository(db).get(CardId(record.card_id))
-        except CatalogUnavailable as error:
-            logger.warning("economics.card_could_not_be_read", exc_info=True)
-            raise _unreachable("catalog_unreachable", _CATALOG_UNREACHABLE) from error
-        try:
-            observations = () if card is None else await resolve_prices(db, snapshot, card)
-        except MarketSnapshotUnavailable as error:
-            logger.warning("economics.prices_could_not_be_read", exc_info=True)
-            raise _unreachable("market_store_unreachable", _MARKET_UNREACHABLE) from error
-
-    outlooks, refusals = _outlooks(
-        document, configuration, observations, at=at, stale_after=stale_after
-    )
-    freshness = {
-        outlook.company: _freshness(observations, outlook.company, at=at, stale_after=stale_after)
-        for outlook in outlooks
-    }
-    return outlooks, refusals, freshness
-
-
-@dataclass(frozen=True, slots=True)
-class ComputedResults:
-    """What one analysis has arrived at, from the record it stored.
-
-    Everything here is read from the analysis's own spec §57 record — the
-    configuration it references, the snapshot it was computed against and the
-    predictions the worker stored — rather than resolved now. The one thing
-    asked *now* is each price's age (#55), which is why `at` is a parameter and
-    not `datetime.now()` inside.
-    """
-
-    configuration: EconomicConfiguration | None
-    snapshot: MarketSnapshot | None
-    stale_after: timedelta
-    outlooks: tuple[CompanyOutlook, ...]
-    refusals: dict[str, InsufficientInformation]
-    freshness: dict[str, PriceFreshness]
-    recommendation: Recommendation | None
-    #: Whether both inputs the figures need — a configuration and a stored
-    #: prediction — were there. `outlooks` can be empty with both present, when
-    #: every configured company's model refused, so emptiness answers a
-    #: different question and callers must not use it for this one.
-    predicted: bool
-
-
-async def compute_results(
-    db: AsyncSession,
-    record: AnalysisRecord,
-    settings: Settings,
-    *,
-    at: datetime,
-) -> ComputedResults:
-    """Every figure `GET /analyses/{id}/results` reports, and §44's verdict.
-
-    Here rather than inside the route because #270 mints a return code over the
-    same numbers: a feedback row stores the recommendation the user was shown,
-    and a second copy of this orchestration is how the two would start
-    disagreeing about what the product said.
-
-    The recommendation needs three things and is `None` without any of them: a
-    configuration (the mode and the thresholds), a stored prediction, and an
-    assessed photograph (§44's third confidence source). The three reads raise
-    three distinct 503 reasons, so an operator learns which statement failed
-    rather than guessing from the path.
-
-    Logs nothing. `economics.results_computed` belongs to the route that serves
-    the results, so minting a code does not write a second line claiming a user
-    was shown one.
-    """
-    try:
-        configuration = (
-            None
-            if record.economic_configuration_id is None
-            else await read_configuration(db, record.economic_configuration_id)
-        )
-    except EconomicConfigurationUnavailable as error:
-        logger.warning("economics.configuration_could_not_be_read", exc_info=True)
-        raise _unreachable(
-            "economic_configuration_store_unreachable", _CONFIGURATION_UNREACHABLE
-        ) from error
-
-    try:
-        snapshot = (
-            None
-            if record.market_snapshot_id is None
-            else await get_snapshot(db, record.market_snapshot_id)
-        )
-    except MarketSnapshotUnavailable as error:
-        logger.warning("economics.snapshot_could_not_be_read", exc_info=True)
-        raise _unreachable("market_store_unreachable", _MARKET_UNREACHABLE) from error
-
-    stale_after = timedelta(days=settings.market_stale_after_days)
-    predicted = (
-        None
-        if configuration is None
-        else await _load_predictions(
-            db, record, configuration, snapshot, at=at, stale_after=stale_after
-        )
-    )
-
-    outlooks: tuple[CompanyOutlook, ...] = ()
-    refusals: dict[str, InsufficientInformation] = {}
-    freshness: dict[str, PriceFreshness] = {}
-    recommendation: Recommendation | None = None
-    if configuration is not None and predicted is not None:
-        outlooks, refusals, freshness = predicted
-        try:
-            quality = _image_quality(await read_quality(db, record.id))
-        except AnalysisStoreUnavailable as error:
-            logger.warning("economics.image_quality_could_not_be_read", exc_info=True)
-            raise _unreachable("analysis_store_unreachable", _UNREACHABLE) from error
-        if quality is not None:
-            recommendation = _with_refusals(
-                recommend(
-                    outlooks,
-                    strategy_for(configuration.optimization_mode),
-                    image_quality=quality,
-                    thresholds=configuration.thresholds,
-                ),
-                refusals,
-            )
-
-    return ComputedResults(
-        configuration=configuration,
-        snapshot=snapshot,
-        stale_after=stale_after,
-        outlooks=outlooks,
-        refusals=refusals,
-        freshness=freshness,
-        recommendation=recommendation,
-        predicted=predicted is not None,
-    )
 
 
 @router.get(

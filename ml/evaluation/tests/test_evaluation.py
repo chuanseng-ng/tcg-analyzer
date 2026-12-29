@@ -263,6 +263,18 @@ def test_a_manifest_rendered_before_the_annotation_fields_is_refused() -> None:
         load_manifest(json.dumps(payload))
 
 
+def test_condition_only_manifest_loads_when_grading_outcomes_not_required() -> None:
+    payload = _manifest_payload()
+    for member in payload["members"]:  # type: ignore[union-attr]
+        del member["grading_outcomes"]
+
+    with pytest.raises(ValueError, match="grading outcomes"):
+        load_manifest(json.dumps(payload))
+
+    corpus = load_manifest(json.dumps(payload), require_grading_outcomes=False)
+    assert all(member.grading_outcomes == () for member in corpus.members)
+
+
 def test_two_companies_outcomes_round_trip_and_neither_shadows_the_other() -> None:
     payload = _manifest_payload()
     payload["members"][0]["grading_outcomes"].append(  # type: ignore[index]

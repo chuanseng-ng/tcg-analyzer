@@ -481,7 +481,7 @@ function requestSignal(
  */
 async function readErrorEnvelope(
   response: Response,
-): Promise<Pick<ApiErrorOptions, "code" | "details">> {
+): Promise<Pick<ApiErrorOptions, "code" | "serverMessage" | "details">> {
   let payload: unknown;
   try {
     payload = await response.json();
