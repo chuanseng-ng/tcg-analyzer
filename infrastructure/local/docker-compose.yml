@@ -96,7 +96,7 @@ services:
     # point of the port in packages/shared. It replaced MinIO when MinIO
     # withdrew its public images from Docker Hub and quay.io (ADR 0013); the
     # service is named for its role so the next vendor change is a one-line edit.
-    image: rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     <<: *hardening
     environment:
       RUSTFS_ACCESS_KEY: ${STORAGE_ROOT_USER:-tcg}
