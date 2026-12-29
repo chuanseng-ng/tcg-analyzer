@@ -108,13 +108,22 @@ class EvaluationCorpus:
     members: tuple[CorpusMember, ...]
 
 
-def load_manifest(text: str) -> EvaluationCorpus:
+def load_manifest(text: str, *, require_grading_outcomes: bool = True) -> EvaluationCorpus:
     """Parse a rendered manifest.
+
+    Args:
+        text: Rendered JSON manifest document.
+        require_grading_outcomes: When ``True`` (the default), refuse manifests
+            rendered before the ``grading_outcomes`` field existed. Pass
+            ``False`` for condition-only evaluation against legacy manifests
+            (e.g. ``pokemon-condition-v0.1.0.json``), defaulting missing
+            ``grading_outcomes`` to an empty tuple.
 
     Raises:
         ValueError: For an empty membership, or a file rendered before the
-            annotation fields or the grading outcomes existed — regenerate it
-            with ``tcg-publish-dataset-version --regenerate`` first.
+            annotation fields (or grading outcomes when required) existed —
+            regenerate it with ``tcg-publish-dataset-version --regenerate``
+            first.
     """
     payload = json.loads(text)
     entries = payload["members"]
@@ -127,7 +136,7 @@ def load_manifest(text: str) -> EvaluationCorpus:
                 f"annotation rows; regenerate it with tcg-publish-dataset-version "
                 f"--regenerate before scoring"
             )
-        if "grading_outcomes" not in entry:
+        if require_grading_outcomes and "grading_outcomes" not in entry:
             raise ValueError(
                 f"{payload['dataset_version']} was rendered before the manifest carried "
                 f"grading outcomes; regenerate it with tcg-publish-dataset-version "
@@ -152,7 +161,7 @@ def _member(entry: dict[str, Any]) -> CorpusMember:
         original_uri=entry["original_uri"],
         annotations=tuple(_annotation(marker) for marker in entry["annotations"]),
         centering=tuple(_centering(measurement) for measurement in entry["centering"]),
-        grading_outcomes=tuple(_outcome(outcome) for outcome in entry["grading_outcomes"]),
+        grading_outcomes=tuple(_outcome(outcome) for outcome in entry.get("grading_outcomes", ())),
     )
 
 
