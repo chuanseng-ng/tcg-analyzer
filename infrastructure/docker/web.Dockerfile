@@ -21,7 +21,7 @@
 # `tests/test_compose_stack.py` asserts the ordering. See
 # docs/adr/0003-the-local-development-stack.md and its 2026-09-07 addendum.
 
-FROM node:26-bookworm-slim@sha256:662933cf47f013bc8e4beb31a6116448427a82057ba7c42c97e4c5ba766504c2 AS base
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS base
 
 # Corepack provisions the exact pnpm pinned by the root `package.json`'s
 # `packageManager` field, hash and all, so the image resolves dependencies with
