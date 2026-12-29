@@ -87,12 +87,16 @@ async def execute(
         raise unavailable(message) from error
 
 
-def create_engine(settings: Settings | None = None) -> AsyncEngine:
+def create_engine(settings: Settings | None = None, *, pooled: bool = True) -> AsyncEngine:
     """Build an async engine.
 
     `pool_pre_ping` costs one cheap round trip per checkout and buys immunity to
     connections severed by a restarted database or an idle-timeout proxy — both
     routine in container-based local development and in managed PostgreSQL.
+
+    Pass ``pooled=False`` for short-lived per-task ``asyncio.run`` lifecycles
+    (Celery jobs) so each invocation opens and closes a direct connection via
+    ``NullPool`` instead of spinning up and tearing down a connection pool.
 
     An unconfigured database raises here rather than at `Settings` construction,
     because a service with no `TCG_API_DATABASE_URL` must still start and report
@@ -106,7 +110,21 @@ def create_engine(settings: Settings | None = None) -> AsyncEngine:
             f"{DATABASE_URL_ENV_VAR}=postgresql+asyncpg://tcg:tcg@localhost:5432/tcg. "
             f"See .env.example."
         )
-    return create_async_engine(settings.database_url, pool_pre_ping=True)
+    connect_args = {"command_timeout": settings.db_command_timeout_seconds}
+    if not pooled:
+        return create_async_engine(
+            settings.database_url,
+            poolclass=sa.pool.NullPool,
+            connect_args=connect_args,
+        )
+    return create_async_engine(
+        settings.database_url,
+        pool_pre_ping=True,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_recycle=settings.db_pool_recycle_seconds,
+        connect_args=connect_args,
+    )
 
 
 @lru_cache(maxsize=1)

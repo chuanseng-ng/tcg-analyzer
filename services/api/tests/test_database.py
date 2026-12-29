@@ -34,6 +34,33 @@ def test_create_engine_uses_the_configured_url_and_pre_ping() -> None:
     assert engine.pool._pre_ping is True
 
 
+def test_create_engine_applies_explicit_pool_settings() -> None:
+    settings = Settings(
+        _env_file=None,
+        database_url=UNUSED_URL,
+        db_pool_size=12,
+        db_max_overflow=6,
+        db_pool_recycle_seconds=900,
+        db_command_timeout_seconds=15,
+    )
+    engine = database.create_engine(settings)
+
+    assert engine.pool.size() == 12  # type: ignore[attr-defined]
+    assert engine.pool._max_overflow == 6  # type: ignore[attr-defined]
+    assert engine.pool._recycle == 900
+
+
+def test_create_engine_unpooled_uses_null_pool() -> None:
+    from sqlalchemy.pool import NullPool
+
+    engine = database.create_engine(
+        Settings(_env_file=None, database_url=UNUSED_URL),
+        pooled=False,
+    )
+
+    assert isinstance(engine.pool, NullPool)
+
+
 @pytest.mark.usefixtures("unconfigured_environment")
 def test_create_engine_without_configuration_names_the_variable() -> None:
     """The readiness probe turns this into a 503, so the message reaches a log.

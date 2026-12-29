@@ -97,7 +97,9 @@ from tcg_api.storage import get_object_storage
 from tcg_api.version import application_version
 
 __all__ = [
+    "INGESTION_QUEUE",
     "INGEST_MARKET",
+    "MAINTENANCE_QUEUE",
     "PURGE_EXPIRED",
     "QUEUE",
     "RUN_ANALYSIS",
@@ -117,10 +119,16 @@ __all__ = [
 
 logger = structlog.get_logger(__name__)
 
-#: The queue analysis work is routed to. Named rather than left as `celery`, so
-#: that a second kind of job — the retention sweep in #41, say — can be given a
-#: worker of its own without the two competing for prefetch.
+#: The queue user-facing analysis work is routed to.
 QUEUE = "analysis"
+
+#: Periodic housekeeping sweeps (retention, stalled runs, orphans, feedback).
+MAINTENANCE_QUEUE = "maintenance"
+
+#: Outbound market-price ingestion — isolated on its own queue so the
+#: zero-egress ML worker never needs internet access and long ingestion runs
+#: cannot starve user-facing analysis slots.
+INGESTION_QUEUE = "ingestion"
 
 #: The task's name on the wire. Written out rather than derived from the module
 #: path, because it is a contract between two processes: renaming the module
@@ -273,7 +281,7 @@ def get_celery_app() -> Celery:
             "purge-expired-sessions": {
                 "task": PURGE_EXPIRED,
                 "schedule": SWEEP_INTERVAL_SECONDS,
-                "options": {"queue": QUEUE},
+                "options": {"queue": MAINTENANCE_QUEUE},
             },
             # #272's stall sweep, on the retention sweep's schedule because it
             # answers the same kind of question — what has been sitting here too
@@ -282,7 +290,7 @@ def get_celery_app() -> Celery:
             "sweep-stalled-analyses": {
                 "task": SWEEP_STALLED,
                 "schedule": SWEEP_INTERVAL_SECONDS,
-                "options": {"queue": QUEUE},
+                "options": {"queue": MAINTENANCE_QUEUE},
             },
             # #264's orphan sweep, on the same schedule as the sweep whose blind
             # spot it covers. It reads the day prefixes the retention sweep has
@@ -291,7 +299,7 @@ def get_celery_app() -> Celery:
             "sweep-orphan-objects": {
                 "task": SWEEP_ORPHANS,
                 "schedule": SWEEP_INTERVAL_SECONDS,
-                "options": {"queue": QUEUE},
+                "options": {"queue": MAINTENANCE_QUEUE},
             },
             # #270's feedback sweep, on the same schedule and for the same
             # reason: `grade_feedback` expires on its own 180-day clock, so the
@@ -299,18 +307,16 @@ def get_celery_app() -> Celery:
             "sweep-expired-grade-feedback": {
                 "task": SWEEP_FEEDBACK,
                 "schedule": SWEEP_INTERVAL_SECONDS,
-                "options": {"queue": QUEUE},
+                "options": {"queue": MAINTENANCE_QUEUE},
             },
             # #54, spec §37's "once per day". 18:00 UTC is 02:00 in Singapore,
             # when V1's users are least likely to be waiting on an analysis.
-            #
-            # ponytail: on the analysis queue, so a full run (~99 minutes once
-            # #52 exists) holds one worker slot. A queue of its own is the
-            # upgrade if #52's runs measure analyses waiting behind it.
+            # Routed to INGESTION_QUEUE so an egress-capable ingestion worker
+            # handles it without granting internet egress to the ML worker.
             "ingest-market-prices": {
                 "task": INGEST_MARKET,
                 "schedule": crontab(hour=18, minute=0),
-                "options": {"queue": QUEUE},
+                "options": {"queue": INGESTION_QUEUE},
             },
         },
     )
@@ -374,7 +380,7 @@ async def _advance(analysis_id: UUID) -> AnalysisStatus | None:
     `# ponytail: an engine per task run; give the worker one persistent loop if
     the task rate ever makes the connection setup measurable.`
     """
-    engine = create_engine()
+    engine = create_engine(pooled=False)
     try:
         async with create_session_factory(engine)() as db:
             # The claim. Also the idempotency check and the concurrency guard —
@@ -547,7 +553,7 @@ async def _fail(analysis_id: UUID, reason: FailureReason) -> None:
     state may move to `failed`. The reason is vocabulary chosen from the
     exception's type (#265), never its text.
     """
-    engine = create_engine()
+    engine = create_engine(pooled=False)
     try:
         async with create_session_factory(engine)() as db:
             await transition(db, analysis_id, to=AnalysisStatus.FAILED, failure=reason)
@@ -668,7 +674,7 @@ def _fail_quietly(analysis_id: UUID, reason: FailureReason) -> None:
 
 async def _purge(limit: int) -> Swept:
     """Run one sweep. Engine built and disposed here, for `_advance`'s reason."""
-    engine = create_engine()
+    engine = create_engine(pooled=False)
     try:
         async with create_session_factory(engine)() as db:
             return await purge_expired(db, get_object_storage(), limit=limit)
@@ -678,7 +684,7 @@ async def _purge(limit: int) -> Swept:
 
 async def _sweep_stalled(limit: int) -> int:
     """Run one stall sweep. Engine built and disposed here, as `_purge` does."""
-    engine = create_engine()
+    engine = create_engine(pooled=False)
     try:
         async with create_session_factory(engine)() as db:
             return await sweep_stalled(db, limit=limit)
@@ -688,7 +694,7 @@ async def _sweep_stalled(limit: int) -> int:
 
 async def _sweep_feedback(limit: int) -> int:
     """Run one feedback sweep. Engine built and disposed here, as `_purge` does."""
-    engine = create_engine()
+    engine = create_engine(pooled=False)
     try:
         async with create_session_factory(engine)() as db:
             return await sweep_expired(db, limit=limit)
@@ -698,7 +704,7 @@ async def _sweep_feedback(limit: int) -> int:
 
 async def _sweep_orphans(limit: int) -> int:
     """Run one orphan sweep. Engine built and disposed here, as `_purge` does."""
-    engine = create_engine()
+    engine = create_engine(pooled=False)
     try:
         async with create_session_factory(engine)() as db:
             return await sweep_orphans(
@@ -779,7 +785,7 @@ async def _ingest_market() -> None:
     # `test_import_purity.py` fails if this moves.
     from tcg_api.market.ingestion import get_quote_source, ingest
 
-    engine = create_engine()
+    engine = create_engine(pooled=False)
     try:
         await ingest(create_session_factory(engine), get_quote_source(), now=datetime.now(UTC))
     finally:

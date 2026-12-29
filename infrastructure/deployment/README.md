@@ -68,19 +68,26 @@ These are the lines of #263's §56 checklist, and where each one landed:
 
 | What | How |
 | --- | --- |
-| `/internal` is never public | The Caddyfile routes an allow-list under `/api`. `/internal/*`, `/docs` and `/openapi.json` are 404 |
-| No egress for the application | Networks `backend` and `edge` are `internal: true`. Only `proxy` (and `catalog-import`, when run) is on `public` |
+| `/internal` is never public | The Caddyfile routes an allow-list under `/api`. `/internal/*`, `/docs` and `/openapi.json` are 404. Optional `TCG_API_INTERNAL_TOKEN` enforces `X-Internal-Token` defense-in-depth in-process |
+| Baseline security headers | Caddy sets `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, and strips `Server` |
+| No egress for the application | Networks `backend` and `edge` are `internal: true`. Only `proxy`, one-off `catalog-import`, and opt-in `market-ingest` (profile `market-ingest`) sit on `public` |
 | No published datastore | `ports: !reset []` on every service except `proxy` |
-| The worker's filesystem | `read_only: true`, with `/tmp` on a tmpfs (beat's schedule) |
-| The worker's limits | `mem_limit: 2g` and `pids_limit: 512`, marked unmeasured until a real photograph is timed |
-| Privileges | The local file's `cap_drop: ALL`, `no-new-privileges` and uid 1001 stay |
+| Read-only filesystems | `api`, `worker`, `beat`, and `market-ingest` run `read_only: true` with `/tmp` on a tmpfs (including beat's schedule) |
+| Container limits | `api` (`mem_limit: 1g`, `pids_limit: 256`), `worker` (`mem_limit: 2g`, `pids_limit: 512`), `beat`, and `market-ingest` are bounded |
+| Privileges | The local file's `cap_drop: ALL`, `no-new-privileges` and uid 1001 stay across `api`, `worker`, `beat`, and `market-ingest` |
 | Object storage | `storage-init` creates an account scoped to the one bucket. The store's root credentials are in no application container |
 | The broker | TLS only (`rediss://`), verified against a private CA that `certs` generates on first `up` |
 | Client addresses | Caddy overwrites `X-Forwarded-For`, and the API reads it with `TCG_API_TRUSTED_PROXY_COUNT=1` |
-| Logs | JSON, the default |
+| Logs & metrics | JSON logs (default), plus internal Prometheus text metrics at `GET /internal/metrics` |
 
-**One worker, always.** Beat is embedded in it, so a second replica would be a
-second scheduler.
+**One `beat`, scalable `worker`.** Celery Beat runs in its own single-replica
+`beat` container (`--schedule /tmp/celerybeat-schedule`), so `worker`
+(`analysis,maintenance` queues) can scale independently without duplicating
+scheduled sweeps.
+
+**Market ingestion is opt-in** (profile `market-ingest`). It runs a separate
+egress-capable worker consuming only the `ingestion` queue so untrusted-image
+ML workers remain strictly isolated with zero internet egress.
 
 **The annotation tool is off** (profile `annotation`). It is a browser client
 of `/internal`, which this host never routes, so it stays a tool of the local
@@ -101,6 +108,6 @@ stack.
 ## Not decided here
 
 These are all for the later ADR: the host or platform, DNS, backups (the state
-is the `postgres-data` and `storage-data` volumes), monitoring beyond
-`docker compose logs`, a secrets manager, HSTS, and an ingress for the
-annotation tool.
+is the `postgres-data` and `storage-data` volumes), external Prometheus/OTel
+scraping beyond `docker compose logs` and `/internal/metrics`, a secrets
+manager, and an ingress for the annotation tool.

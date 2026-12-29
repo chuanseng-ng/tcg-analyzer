@@ -188,6 +188,12 @@ services:
 
   api:
     image: tcg-analyzer/api:prod
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    mem_limit: 1g
+    pids_limit: 256
     # The image's own CMD: uvicorn without the local file's `--reload`.
     command: !reset null
     environment:
@@ -212,14 +218,22 @@ services:
   # Spec §56, all four lines: minimal privileges (the local file's
   # `cap_drop: ALL`, `no-new-privileges` and uid 1001, kept), no unnecessary
   # network (`backend` only — PostgreSQL, Redis and the store are all it needs, and
-  # there is no route out), restricted filesystem (read-only, with beat's
-  # schedule on the tmpfs), and it never executes an upload — nothing it writes
-  # could be executed anyway.
-  #
-  # One worker, never scaled: beat is embedded, so a second replica is a
-  # second scheduler. A deployment that needs two gives beat a process first.
+  # there is no route out), restricted filesystem (read-only), and it never
+  # executes an upload. Beat runs in its own service below so `worker` can scale
+  # horizontally without duplicating scheduled ticks.
   worker:
     image: tcg-analyzer/worker:prod
+    command:
+      - celery
+      - --app
+      - tcg_api.analysis.worker
+      - worker
+      - --queues
+      - analysis,maintenance
+      - --concurrency
+      - "2"
+      - --loglevel
+      - ${TCG_API_LOG_LEVEL:-INFO}
     read_only: true
     tmpfs:
       - /tmp
@@ -237,6 +251,90 @@ services:
     depends_on:
       storage-init:
         condition: service_completed_successfully
+
+  # Dedicated single-replica Celery beat scheduler. Runs the API image (no
+  # OpenCV/ML stack required to publish schedule ticks) on the internal backend
+  # network so analysis workers can scale independently.
+  beat:
+    <<: [*api-image, *hardening]
+    command:
+      - celery
+      - --app
+      - tcg_api.analysis.worker
+      - beat
+      - --schedule
+      - /tmp/celerybeat-schedule
+      - --loglevel
+      - ${TCG_API_LOG_LEVEL:-INFO}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    mem_limit: 256m
+    pids_limit: 64
+    healthcheck:
+      disable: true
+    environment:
+      <<: [*database-url, *application]
+      TCG_API_LOG_FORMAT: json
+      TCG_API_LOG_LEVEL: ${TCG_API_LOG_LEVEL:-INFO}
+    volumes:
+      - redis-certs:/certs:ro
+    networks: [backend]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Opt-in egress-capable worker for scheduled external market-price ingestion
+  # (`--profile market-ingest`). Runs the API image (zero OpenCV/ML stack) on
+  # `[backend, public]` consuming only the `ingestion` queue, keeping the CV
+  # `worker` permanently isolated with zero internet egress.
+  market-ingest:
+    <<: [*api-image, *hardening]
+    profiles: [market-ingest]
+    command:
+      - celery
+      - --app
+      - tcg_api.analysis.worker
+      - worker
+      - --queues
+      - ingestion
+      - --concurrency
+      - "1"
+      - --loglevel
+      - ${TCG_API_LOG_LEVEL:-INFO}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    mem_limit: 512m
+    pids_limit: 128
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'celery --app tcg_api.analysis.worker inspect ping --destination "celery@$HOSTNAME"',
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    environment:
+      <<: [*database-url, *application]
+      TCG_API_LOG_FORMAT: json
+      TCG_API_LOG_LEVEL: ${TCG_API_LOG_LEVEL:-INFO}
+    volumes:
+      - redis-certs:/certs:ro
+    networks: [backend, public]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
 
   # Built for one domain: Next inlines NEXT_PUBLIC_* at build time, so the
   # API's URL is a build argument and a run-time value would reach nothing
