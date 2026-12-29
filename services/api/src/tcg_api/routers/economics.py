@@ -103,21 +103,6 @@ from tcg_api.economics.results import (
     PriceFreshness,
     compute_results,
 )
-from tcg_api.economics.results import (
-    _freshness as _freshness,
-)
-from tcg_api.economics.results import (
-    _graded_prices as _graded_prices,
-)
-from tcg_api.economics.results import (
-    _image_quality as _image_quality,
-)
-from tcg_api.economics.results import (
-    _outlooks as _outlooks,
-)
-from tcg_api.economics.results import (
-    _with_refusals as _with_refusals,
-)
 from tcg_api.economics.store import (
     EconomicConfiguration,
     EconomicConfigurationUnavailable,
