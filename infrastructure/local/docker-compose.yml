@@ -125,7 +125,7 @@ services:
   # --wait` exempts a service that others depend on with
   # `service_completed_successfully`, exactly as it does `migrate`.
   storage-init:
-    image: rustfs/rc:v0.1.36@sha256:ab024bfebee49a750ce886b4c70963ccd9ddaa03f491704a90710641d7a26699
+    image: rustfs/rc:v0.1.40@sha256:2efea3a709947d58b6d501aa62272dad09970de8225664875e7b3f733d558f43
     <<: *hardening
     environment:
       STORAGE_ROOT_USER: ${STORAGE_ROOT_USER:-tcg}
