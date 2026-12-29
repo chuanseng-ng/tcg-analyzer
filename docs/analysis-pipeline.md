@@ -1,25 +1,86 @@
 # The analysis pipeline
 
-The stages between an uploaded photograph and a card the rest of the system can
-measure. [`architecture.md`](architecture.md) has the pipeline's shape and the
-invariants that constrain it; this file has what each stage actually does, and
-the decisions in each that are easy to undo by accident.
+The stages executed inside the isolated Celery worker between an uploaded
+photograph and the persisted per-company grade probability distributions.
+[`architecture.md`](architecture.md) covers the overarching invariants; this
+document explains what each stage actually does today, which decisions are easy
+to break by accident, and how runs are bounded and recovered.
 
-Each stage is a package under `ml/`, reached through the `worker` uv extra —
-which is why the worker has an image of its own and the API does not carry
-OpenCV. See [`development.md`](development.md#background-jobs).
+Each stage is a package under `ml/`, installed into the worker image via the
+`worker` `uv` extra (13 packages total, including `pillow-heif` and OpenCV) —
+keeping computer-vision dependencies completely out of the internet-facing API
+image. See [`development.md`](development.md#background-jobs).
+
+**Contents**
+- [Stage overview](#stage-overview)
+- [Card boundary detection](#card-boundary-detection)
+- [The image-quality gate](#the-image-quality-gate)
+- [Perspective correction and normalization](#perspective-correction-and-normalization)
+- [Neutral condition composition](#neutral-condition-composition)
+- [Per-company grade prediction](#per-company-grade-prediction)
+- [Bounding a run](#bounding-a-run)
+
+## Stage overview
+
+```mermaid
+flowchart TD
+    Upload["Stored original bytes<br/>(front + back)"] --> Det["1. Card Detection<br/>(ml/card-detection)"]
+    Det --> Gate{"2. Image Quality Gate<br/>(ml/image-quality · 11 checks)"}
+    Gate -->|"unusable / no_card_found / card_in_a_case"| Fail["Commit failed<br/>(user retakes photo)"]
+    Gate -->|"poor / acceptable / good"| Norm["3. Perspective Normalization<br/>(ml/normalization → 804×1104 PNG)"]
+    Norm --> Cond["4. Neutral Condition<br/>(ml/condition: centering, corners, edges, surface)"]
+    Cond --> PSA["5a. PSA Predictor<br/>(18 grades)"]
+    Cond --> TAG["5b. TAG Predictor<br/>(18 grades)"]
+    Cond --> BGS["5c. BGS Predictor<br/>(19 grades incl. 9.5)"]
+    PSA --> Commit["Single DB Transaction Commit<br/>→ awaiting_confirmation"]
+    TAG --> Commit
+    BGS --> Commit
+```
+
+| Stage | Package(s) | V1 Implementation | Input → Output | Can Stop Pipeline? |
+| --- | --- | --- | --- | --- |
+| **1. Detection** | `ml/card-detection` | Multi-pass OpenCV contour baseline | Raw bytes → clockwise `CardGeometry` (or refusal) | Indirectly (triggers gate refusal) |
+| **2. Quality Gate** | `ml/image-quality` | 11-check heuristic CV gate | Raw bytes + `CardGeometry` → `good` / `acceptable` / `poor` / `unusable` | **Yes** (`unusable` → `failed`) |
+| **3. Normalization** | `ml/normalization` | Two-step unenhanced perspective warp | Raw bytes + `CardGeometry` → 804×1104 PNG + 3×3 homography | Only if no geometry |
+| **4. Condition** | `ml/centering`, `ml/corners`, `ml/edges`, `ml/surface`, `ml/condition` | Classical CV axis baselines + pure composer | Front & back normalized PNGs → `ConditionAssessment` | No (emits `InsufficientInformation` per unmeasured axis) |
+| **5. Grade Prediction** | `ml/grading/{psa,tag,bgs}` | Deterministic declared-uncertainty priors (ADR 0011; confidence capped at `0.35`) | `ConditionAssessment` → 3 validated `GradeDistribution`s | No (validates scale & `Σ P(g) ≈ 1`) |
+
+## Card boundary detection
+
+`ml/card-detection` locates the card so that everything downstream operates on
+the card rather than on the table it is lying on (spec §18). It takes the stored
+bytes and returns four corners **clockwise from the top left**, in the original
+photograph's coordinates, with a detection confidence — or an explicit "no card
+found", never a guessed quadrilateral. The V1 implementation is an OpenCV
+contour baseline behind a stable signature that a learned detector can replace.
+
+Three things about it are deliberate and easy to undo by accident:
+
+- **The corner order is validated, not documented.** Perspective correction
+  reads the four corners positionally, so a wrong order does not fail — it
+  silently rotates or mirrors the card. `CardGeometry` refuses a quadrilateral
+  that does not run clockwise around a convex shape, so a mirrored one is not
+  representable.
+- **The boundary is not cropped tight.** Edge and corner analysis needs the
+  card's actual edge, and a tight crop shaves the whitening that matters most.
+- **Concentric quadrilaterals are one card.** A sleeve, a top-loader and the two
+  walls of an edge ribbon all put a second quadrilateral around the first;
+  counting those as two cards would refuse the photograph for `multiple_cards`.
+  The spread between them is what answers sleeve obstruction instead — the
+  weakest heuristic in the pipeline, and one that costs a `poor` rather than a
+  refusal.
 
 ## The image-quality gate
 
-Spec §18 puts a quality gate between file validation and card detection, and
+Spec §18 places a quality gate between file validation and card detection, and
 spec §19 fixes what it may conclude: `unusable` stops the analysis, `poor`
-continues but the user must be told. The M2 implementation is OpenCV heuristics
-in `ml/image-quality`, and M7 replaces it with a model behind the same
-signature.
+continues while warning the user which measurements were weakened. The V1
+implementation is OpenCV heuristics in `ml/image-quality`, structured behind the
+same signature a future learned model will satisfy.
 
 Five of §19's eleven conditions are measured from the frame alone — blur, low
 resolution, poor exposure, excessive darkness, excessive brightness. The other
-six need the card boundary the detector below supplies. Five of those are
+six need the card boundary supplied by `ml/card-detection`. Five of those are
 questions about the boundary itself; **glare is the sixth**, and it is a
 measurement of pixels like the five above it, but of the card's pixels —
 reflection is a property of the card's surface, and measured over the whole
@@ -32,11 +93,11 @@ answers are not the same (#319). A detector that ran and found nothing has not
 merely left six questions open — it could not assess the photograph at all, so
 the report carries a `refusal` of `no_card_found` — or `card_in_a_case`, when
 what the detector found was a grader's case around the card (#320) — and the
-verdict is `unusable`: spec §19's "analysis should stop", and the one failure the person
-holding the phone can act on. A gate asked to judge a frame with no detector
-run against it — which the corpus normalization pass does, and the API pipeline
-never does — stops at `acceptable`, "nothing wrong found, and something not
-looked at". In practice that means **every analysis through this pipeline is
+verdict is `unusable`: spec §19's "analysis should stop", and the one failure the
+person holding the phone can act on. A gate asked to judge a frame with no
+detector run against it — which the corpus normalization pass does, and the API
+pipeline never does — stops at `acceptable`, "nothing wrong found, and something
+not looked at". In practice that means **every analysis through this pipeline is
 judged on all eleven conditions or refused**, because detection always runs.
 
 Every verdict is persisted on `images` — the status, a `[0, 1]` score and all
@@ -46,43 +107,18 @@ that produced a verdict are recorded beside it, along with the versions of the
 gate and of the detector, so a later model can be compared against the baseline
 that actually ran.
 
-## Card boundary detection
-
-`ml/card-detection` locates the card so that everything downstream operates on
-the card rather than on the table it is lying on (spec §18). It takes the stored
-bytes and returns four corners **clockwise from the top left**, in the original
-photograph's coordinates, with a detection confidence — or an explicit "no card
-found", never a guessed quadrilateral. The V1 implementation is an OpenCV
-contour baseline; a learned detector is an M7 option behind the same signature.
-
-Three things about it are deliberate and easy to undo by accident:
-
-- **The corner order is validated, not documented.** Perspective correction
-  reads the four corners positionally, so a wrong order does not fail — it
-  silently rotates or mirrors the card. `CardGeometry` refuses a quadrilateral
-  that does not run clockwise around a convex shape, so a mirrored one is not
-  representable.
-- **The boundary is not cropped tight.** M7's edge and corner analysis needs the
-  card's actual edge, and a tight crop shaves the whitening that matters most.
-- **Concentric quadrilaterals are one card.** A sleeve, a top-loader and the two
-  walls of an edge ribbon all put a second quadrilateral around the first;
-  counting those as two cards would refuse the photograph for `multiple_cards`.
-  The spread between them is what answers sleeve obstruction instead — the
-  weakest heuristic in the pipeline, and one that costs a `poor` rather than a
-  refusal.
-
 ## Perspective correction and normalization
 
 `ml/normalization` warps the detected quadrilateral into the standardized
-artifact every later stage reads — spec §18, and M2's acceptance criterion. It
-is an **804 x 1104 PNG**: the card at 12 pixels per millimetre of a
-63 x 88 mm card — an inner 756 x 1056 rectangle, exactly a real card's
-proportions with no rounding — inside a 2 mm margin of the photograph around
-it (#194), so an edge can be judged against the background it was shot on. A
-centering ratio is measured against the card's inner rectangle, whose place
-the annotation service reports beside each image. The transform that produced it is
-persisted alongside, because spec §51's post-V1 defect visualisation draws boxes
-on the *original* photograph and that mapping is not recoverable afterwards.
+artifact every later stage reads (spec §18). It is an **804 × 1104 PNG**: the
+card at 12 pixels per millimetre of a 63 × 88 mm card — an inner 756 × 1056
+rectangle, exactly a real card's proportions with no rounding — inside a 2 mm
+margin of the photograph around it (#194), so an edge can be judged against the
+background it was shot on. A centering ratio is measured against the card's
+inner rectangle, whose place the annotation service reports beside each image.
+The transform that produced it is persisted alongside, because spec §51's
+post-V1 defect visualisation draws boxes on the *original* photograph and that
+mapping is not recoverable afterwards.
 
 Four things about it are deliberate:
 
@@ -106,6 +142,46 @@ Four things about it are deliberate:
   (#319), so the analysis stops before anything would have measured it. The
   original is always kept unmodified.
 
+## Neutral condition composition
+
+Once front and back normalized PNGs are written to object storage, `ml/condition`
+composes four independent axis packages into one company-neutral
+`ConditionAssessment`:
+
+- **`ml/centering`** — detects the inner printed frame inside the nominal card
+  rectangle and computes left/right and top/bottom border ratios (refusing an
+  axis when border contrast is insufficient).
+- **`ml/corners`** — inspects four canonical 7 mm corner crops for whitening
+  (refusing light-bordered reference zones as `unknown`; fine geometric defects
+  like creases or chipping remain unclaimed in the V1 heuristic).
+- **`ml/edges`** — inspects the four edge runs between corners for whitening.
+- **`ml/surface`** — flags coarse dark/light anomalies while explicitly refusing
+  9 of 11 fine surface defect classes (scratches, print lines, indentations,
+  gloss issues), which per [ADR 0010](adr/0010-what-surface-defects-are-measured-against.md)
+  require the original full-resolution photograph and learned models.
+
+Overall condition confidence is the minimum across answered axes, and unmeasured
+fields (`manufacturing_defects`, `eye_appeal`) are persisted as explicit
+`InsufficientInformation` records rather than assumed clean.
+
+## Per-company grade prediction
+
+The worker rehydrates the persisted `ConditionAssessment` and injects three
+independent, pure-Python predictors into `GradingCompanyAdapter`
+([ADR 0011](adr/0011-the-v1-grade-predictor-basis.md)):
+
+- **`ml/grading/psa`** — weighted linear ladder-step model over PSA's 18-grade
+  scale (no `9.5`), weighting front centering above back centering.
+- **`ml/grading/tag`** — non-uniform 0–1000 machine-scale CDF band model mapped
+  onto TAG's 18-grade scale (no `9.5`) with equal axis weights.
+- **`ml/grading/bgs`** — exact minimum order-statistic distribution across four
+  quantized half-grade subgrades over BGS's 19-grade scale (including `9.5`).
+
+All three V1 predictors cap `model_confidence` at `0.35` (below the economic
+engine's `0.50` recommendation threshold) and widen their distributions whenever
+condition axes are unmeasured, ensuring V1 never issues overconfident grading
+advice before trained, outcome-calibrated models replace the baselines.
+
 ## Bounding a run
 
 Every stage above decodes an untrusted photograph, and a stage that never
@@ -113,6 +189,16 @@ returns holds a worker slot nobody else can use. Two limits bound one run, and
 their numbers come from the analysis-latency budget in
 [`observability.md`](observability.md) rather than from taste — a change to
 either is a change to that document in the same pull request.
+
+```mermaid
+flowchart LR
+    Run["Celery task claimed"] --> Soft{"Soft limit<br/>60 s"}
+    Soft -->|"SoftTimeLimitExceeded"| TimedOut["Catch & commit<br/>failed / timed_out"]
+    Soft -->|"Blocked in C / OpenCV"| Hard{"Hard limit<br/>120 s"}
+    Hard -->|"SIGKILL child<br/>(transaction rolls back)"| Stuck["Row left uploaded"]
+    Stuck --> Sweep["Hourly stall sweep<br/>(> 15 min since last photo)"]
+    Sweep --> Stalled["Commit<br/>failed / stalled"]
+```
 
 - **The soft limit, 60 s**, is six times the budget and past both waits the
   product already makes (`/analyze` polls for 20 s, CI allows 30 s). Celery

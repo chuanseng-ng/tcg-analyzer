@@ -8,6 +8,16 @@ Decisions that were genuinely open, and how they were settled, live in
 [`docs/adr/`](adr). This document describes the constraints those decisions
 operate under.
 
+**Contents**
+- [The master architectural rule](#the-master-architectural-rule)
+- [Domain architecture](#domain-architecture)
+- [The analysis pipeline](#the-analysis-pipeline)
+- [Architectural invariants](#architectural-invariants)
+- [Component map](#component-map)
+- [V1 boundary](#v1-boundary)
+- [What this product is not](#what-this-product-is-not)
+- [Recording a decision](#recording-a-decision)
+
 ## The master architectural rule
 
 > **The AI predicts the physical/graded outcome. The economic engine decides
@@ -19,84 +29,69 @@ change to the architecture, not a refactor.
 
 ## Domain architecture
 
-```text
-                         Web Application
-                              │
-                              ▼
-                             API
-                              │
-              ┌───────────────┼────────────────┐
-              │               │                │
-              ▼               ▼                ▼
-       Card Data Service  Analysis Service  Market Service
-                              │
-                              ▼
-                         ML Pipeline
-                              │
-                  ┌───────────┼───────────┐
-                  ▼           ▼           ▼
-                 PSA         TAG         BGS
-               Predictor   Predictor   Predictor
-                  │           │           │
-                  └───────────┼───────────┘
-                              ▼
-                       Economic Engine
-                              │
-                              ▼
-                         Recommendation
+```mermaid
+flowchart TD
+    Web["Web Application (@tcg/web)"] --> API["FastAPI API (services/api)"]
+    API --> CardData["Card Data Domain"]
+    API --> Analysis["Analysis Domain"]
+    API --> Market["Market Data Domain"]
+
+    Analysis --> ML["ML Pipeline (isolated worker)"]
+    ML --> PSA["PSA Predictor"]
+    ML --> TAG["TAG Predictor"]
+    ML --> BGS["BGS Predictor"]
+
+    PSA --> Econ["Economic Engine (packages/economic-engine)"]
+    TAG --> Econ
+    BGS --> Econ
+    Market -.->|"pre-ingested snapshot"| Econ
+    Econ --> Rec["Recommendation"]
 ```
 
 ## The analysis pipeline
 
-End to end, from the photographs a user uploads to the answer they are given:
+Conceptually, photographs travel from raw images through physical assessment and
+per-company grade prediction into the economic engine:
 
-```text
-                         USER
-                          │
-                     Card Images
-                          │
-                          ▼
-                  Image Processing
-                          │
-                          ▼
-                 Card Identification
-                          │
-                          ▼
-                  Neutral Condition
-                     Representation
-                          │
-              ┌───────────┼───────────┐
-              ▼           ▼           ▼
-             PSA         TAG         BGS
-           Predictor   Predictor   Predictor
-              │           │           │
-              └───────────┼───────────┘
-                          ▼
-                 Grade Probability
-                    Distributions
-                          │
-                          ▼
-                    Market Data
-                          │
-                          ▼
-                   Economic Engine
-                          │
-                          ▼
-                Optimization Strategy
-                          │
-                          ▼
-                    Recommendation
+```mermaid
+flowchart TD
+    User(["User"]) -->|"Front & back photographs"| ImgProc["Image Processing<br/>(validate → detect → quality gate → normalize)"]
+    ImgProc --> Cond["Neutral Condition Representation<br/>(centering · corners · edges · surface)"]
+    Cond --> PSA["PSA Predictor"]
+    Cond --> TAG["TAG Predictor"]
+    Cond --> BGS["BGS Predictor"]
+    PSA --> Dist["Grade Probability Distributions · Σ P(g) = 1"]
+    TAG --> Dist
+    BGS --> Dist
+    CardID["Card Identification<br/>(user-confirmed from catalog)"] --> Mkt["Pre-Ingested Market Snapshot"]
+    Dist --> Econ["Economic Engine + User Costs (SGD)"]
+    Mkt --> Econ
+    Econ --> Strat["Optimization Strategy"]
+    Strat --> Rec["Recommendation (or insufficient_information)"]
 ```
+
+> [!NOTE]
+> **Conceptual order vs. V1 execution order:** In V1, `ml/card-identification`
+> is not yet built, and condition assessment + grade prediction do not depend on
+> card identity. The worker therefore executes **detection → quality gate →
+> normalization → neutral condition → PSA/TAG/BGS prediction** in a single
+> transaction and pauses at `awaiting_confirmation`. The user then confirms the
+> card from the catalog (`analyzing`) and submits their SGD costs (`calculating`
+> → `completed`).
 
 Image processing is itself a chain, and each step may refuse to continue:
 
-```text
-Original image → file validation → image quality → card detection
-  → perspective correction → crop → normalization → card identification
-  → template-aware analysis
+```mermaid
+flowchart LR
+    Orig["Original image"] --> Val["File validation<br/>& EXIF strip"]
+    Val --> Det["Card detection"]
+    Det --> Gate{"Image quality<br/>gate (11 checks)"}
+    Gate -->|"unusable"| Stop["Stop · failed"]
+    Gate -->|"poor / good"| Warp["Perspective warp<br/>& 804×1104 crop"]
+    Warp --> Cond["Neutral condition<br/>(4 axes)"]
 ```
 
-Two of those steps are gates rather than transformations, and both are allowed
+Two steps act as hard gates rather than transformations, and both are allowed
 to stop the pipeline:
 
 - **The image-quality gate.** An unusable image stops the analysis; a merely
@@ -254,6 +249,16 @@ Every analysis records: application version, model bundle version, card database
 version, grading rules version, market snapshot ID, economic configuration, and
 the input image hashes.
 
+| Immutable Store / Column Set | Enforcement Mechanism | Why |
+| --- | --- | --- |
+| `card_database_versions` | `BEFORE UPDATE/DELETE` trigger | Re-imports publish new versions; recorded catalog IDs remain resolvable |
+| `market_observations` & `market_snapshots` | Append-only triggers + `created_at` cut | Historical snapshots resolve the exact latest *known* prices as of the cut |
+| `grading_rules` | Append-only trigger; derived end dates | Standards never overlap; no second write needed to close a range |
+| `analyses` reproducibility fields (6 cols) | Write-once `BEFORE UPDATE` trigger | Re-runs create a new analysis; `DELETE` stays allowed for 7-day expiry |
+| `economic_configurations` & `model_bundles` | Append-only / forward-only triggers | Preserves audit trail of user costs and promoted model artifacts |
+
+#### Card database versions
+
 The card database version was the first of those seven to become a real table.
 `card_database_versions` holds one row per import run — identifier, source,
 licence, upstream revision, when the data was made, and how much of it there was
@@ -261,6 +266,8 @@ licence, upstream revision, when the data was made, and how much of it there was
 database guarantee rather than a convention: a trigger refuses `UPDATE` and
 `DELETE`, so a re-import publishes a new version instead of editing an old one,
 and the identifier an analysis recorded still finds what it recorded.
+
+#### Market observations and temporal snapshots
 
 `market_observations` is where prices land, one row per price a provider
 reported for a card at a moment, and it is append-only for the same reason: a
@@ -305,6 +312,8 @@ disagreed with when it was cut. It is also the date stamp the results UI has to
 show beside a price: a historical analysis reports an old snapshot by design,
 and a record of a past date is not a stale price presented as a current one.
 
+#### Grading rules
+
 The grading rules version is the second. `grading_rules` holds one row per
 published standard per company — identifier, when it took effect, where it was
 read and when — under the same guarantee and the same trigger. A correction is a
@@ -324,6 +333,8 @@ The rules body itself is empty, by decision. Each company's grading standard is
 that company's copyrighted text and this repository does not reproduce it; what
 reproducibility needs is the identifier, plus a source a human can open.
 
+#### Analysis reproducibility record
+
 `analyses` carries the rest of the record: `model_bundle_version`,
 `market_snapshot_id`, `economic_configuration_id`, `application_version`,
 `card_database_version` and `grading_rules_version`. `application_version` is on
@@ -340,10 +351,15 @@ per-company grading versions (#187, #227), and `grading_rules_version` is the
 three published standards in force at the claim, joined in slug order — all
 three, because no company has been selected at that moment, and what was *in
 force* rather than what was consulted, since a V1 predictor reads no
-machine-readable rules (ADR 0011). Two of the six are still null through V1: the
-economic configuration is the user's and arrives later; and nothing has ingested
-a price, so there is no snapshot to name and the run records that rather than
-inventing one. A documented absence rather than a gap.
+machine-readable rules (ADR 0011).
+
+Two fields are `null` at worker claim time for distinct reasons:
+- `economic_configuration_id` starts `null` because user costs arrive after card
+  confirmation, and is written once when the user submits
+  `POST /analyses/{id}/economic-configuration`.
+- `market_snapshot_id` stays `null` today until a live `QuoteSource` ingests
+  prices (`#52`), so the run records that honest absence rather than inventing a
+  snapshot.
 
 Immutability is a database guarantee here too. A `BEFORE UPDATE` trigger refuses
 to change any of those six once it holds a value, so a re-run is a new analysis
@@ -473,40 +489,48 @@ datasets/       schemas, manifests, documentation
 infrastructure/ docker, local, deployment
 ```
 
+### Process boundaries & container isolation
+
 These are **logical boundaries, not microservices**. V1 deploys as one API, one
 worker and two frontends — the consumer application and the internal annotation
-tool; the tree exists so the seams are in the right
-places when something eventually has to move, not so that everything is
-separately deployable now. The worker is a *process* boundary rather than a
-codebase one: it runs the same application with a different command, so the code
-that runs a job cannot drift from the code that enqueued it. Its isolation
-(spec §56) is the container's — no published port, every capability dropped.
+tool; the tree exists so the seams are in the right places when something
+eventually has to move, not so that everything is separately deployable now. The
+worker is a *process* boundary rather than a codebase one: it runs the same
+application with a different command, so the code that runs a job cannot drift
+from the code that enqueued it. Its isolation (spec §56) is the container's — no
+published port, read-only filesystem, every capability dropped, and zero egress
+on the internal backend network.
 
-It has its own image since the image-quality gate (#36), and the two differ by
-exactly one uv extra — which since card boundary detection (#37) and
-normalization (#38) carries three ml packages rather than one. All three bring
-OpenCV; a CV stack decoding untrusted photographs does not belong in the
-container answering HTTP. What holds that split up is a lazy import — the API
-imports `tcg_api.analysis.jobs` merely to enqueue, so the wiring for all three
-stages is imported inside the function that runs a job, and a purity test
-asserts that importing the application reaches neither `cv2` nor any of them.
+The worker image differs from the API image by one `uv` extra (`worker`), which
+installs **13 packages** (`pillow-heif` plus all 12 active `tcg-ml-*` packages —
+detection, quality gate, normalization, centering, corners, edges, surface,
+condition, PSA/TAG/BGS grading, and evaluation). Because those packages bring in
+OpenCV to decode untrusted photographs, they do not belong in the container
+answering HTTP. What preserves that split is a lazy import — the API imports
+`tcg_api.analysis.jobs` merely to enqueue, so the ML stage wiring is imported
+inside the task function, and `services/api/tests/test_import_purity.py` asserts
+that importing the application pulls in neither `cv2` nor any `tcg_ml_*` module.
+
+### Internal annotation surface
 
 `apps/annotation` is the second frontend and the only surface here that is not
-part of the consumer product. It is spec §30's annotation tool: it reads
-`/internal/annotation` on the same FastAPI application, because §7 forbids an
-unnecessary microservice and a second application would duplicate the
+part of the consumer product. It is spec §30's annotation tool: it reads and
+writes `/internal/annotation` on the same FastAPI application, because §7
+forbids an unnecessary microservice and a second application would duplicate the
 error-envelope and migration wiring in order to enforce a boundary the
 deployment already enforces ([ADR 0009](adr/0009-the-dataset-store-as-a-database-domain.md)).
-**Its isolation is deployment topology** — the `/internal` prefix is what an
-ingress rule matches, and the tool is served from an origin the public one does
-not route to. It runs on `apps/web`'s stack so there is one toolchain rather than
-two, and its layout primitives and design tokens are *copied* rather than shared:
-ADR 0001 gives the two applications no TypeScript package in common, so a third
+**Its isolation is deployment topology** — the `/internal` prefix is blocked at
+ingress, and the tool is served from an origin the public one does not route to.
+It runs on `apps/web`'s stack so there is one toolchain rather than two, and its
+layout primitives and design tokens are *copied* rather than shared: ADR 0001
+gives the two applications no TypeScript package in common, so a third
 application is what would earn one.
+
+### Package & language split
 
 `ml/normalization` is not one of spec §7's names. §18 makes perspective
 correction and normalization a stage of its own, and it got a package of its own
-on the rule the two siblings above are shaped by: one stage, one package, and no
+on the rule its siblings are shaped by: one stage, one package, and no
 dependency between siblings — the card's quadrilateral crosses from the detector
 to the normalizer as a domain type, so neither imports the other.
 
@@ -517,18 +541,19 @@ exactly once. The frontend obtains its API types by generating them from the
 FastAPI OpenAPI schema — see
 [ADR 0001](adr/0001-language-boundaries-in-the-monorepo.md).
 
-The endpoints that create work — starting an analysis, adding a photograph to
-one, confirming its card, running it, configuring its economics — are
-rate-limited per client address (spec §55, which names
-analysis endpoints *and* image uploads),
-counted in that same Redis so one limit holds across replicas. The address is
-the socket's, or — where `TCG_API_TRUSTED_PROXY_COUNT` says how many proxies
-this deployment operates — the hop that many places from the right of
-`X-Forwarded-For`. A throttled
+### Rate limiting & background execution
+
+The ten public write and token-lookup endpoints — starting an analysis, adding a
+photograph, confirming its card, running it, configuring its economics,
+submitting/looking up grade feedback, and granting/withdrawing training consent
+— are rate-limited per client address (spec §55), counted in Redis so one limit
+holds across replicas. The address is the socket's, or — where
+`TCG_API_TRUSTED_PROXY_COUNT` says how many proxies this deployment operates —
+the hop that many places from the right of `X-Forwarded-For`. A throttled
 request is a 429 with `Retry-After` and sits outside the spec §66 envelope, as
 the 404 and the 409 already do — see
-[ADR 0005](adr/0005-rate-limiting-the-analysis-endpoints.md). Polling is not
-limited: spec §65 requires a client to do it.
+[ADR 0005](adr/0005-rate-limiting-the-analysis-endpoints.md). Polling
+(`GET /analyses/{id}`) is not limited: spec §65 requires a client to do it.
 
 Background processing is required rather than optional: ML inference is
 long-running and must never block an HTTP request. `POST /analyses/{id}/run`
@@ -536,13 +561,17 @@ enqueues the work onto Celery over Redis and answers `queued` immediately; the
 client polls `GET /analyses/{id}` for one of spec §65's nine states. `queued` is
 not one of them — it is an acknowledgement, and no analysis row ever holds it.
 
-A run rests at `awaiting_confirmation`: spec §20 forbids acting on an
-identification the user has not confirmed, and nothing in the decomposed
-milestones produces a candidate, so the user names the card themselves. Recording
-that confirmation is what moves the analysis to `analyzing`, where it rests in
-turn until the condition stages exist. Neither resting point is a stub standing
-in for a result — an analysis reported as `completed` with every result column
-NULL is exactly the confidently-wrong output the specification forbids.
+In V1, the worker runs image detection, the quality gate, perspective
+normalization, neutral condition assessment, and PSA/TAG/BGS grade prediction
+inside one transaction, then rests at `awaiting_confirmation` because spec §20
+forbids acting on an unconfirmed identification and automated card
+identification (`ml/card-identification`) is not yet built. Confirming the card
+via `POST /analyses/{id}/confirm-card` advances the row to `analyzing`, and
+submitting costs via `POST /analyses/{id}/economic-configuration` runs the
+economic engine (`analyzing → calculating → completed`). Neither resting point
+is a stub standing in for a result — an analysis reported as `completed` with
+missing inputs is exactly the confidently-wrong output the specification
+forbids.
 
 Delivery is deliberately at-least-once, and safe because a run *claims* its
 analysis with a single conditional `UPDATE` naming the states the move is legal

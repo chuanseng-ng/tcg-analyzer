@@ -319,12 +319,14 @@ meet the data; changing either is a new ADR.
 Decided on 2026-09-14 (#311).
 
 **TAG goes first.** BGS gets a two-card tracer; PSA is deferred.
-- **TAG** issues whole grades, so "within one step" is judged on the same
-  scale as PSA. It is also the cheapest per card through Singapore's only
+- **TAG** shares the same 18-step half-grade ladder as PSA (1 through 9 in half
+  steps plus 10, with no `9.5`), so "within one step" is judged on the same
+  ladder granularity. It is also the cheapest per card through Singapore's only
   authorised TAG dealer (Newtro).
-- **BGS** issues half grades, so one step is half a grade and the ±1 bar is
-  the hardest of the three. Two cards prove the round trip and the half-grade
-  path through `tcg-record-grading-outcome` before any volume goes that way.
+- **BGS** adds `9.5` (19 half-grade steps in total), making the top-end ±1
+  ladder bar between `9`, `9.5`, and `10` the strictest of the three. Two cards
+  prove the round trip and the `9.5` / half-grade path through
+  `tcg-record-grading-outcome` before any volume goes that way.
 - **PSA** takes no direct submissions from Singapore; they go through a
   middleman (Oxley, SGCardBros). Its cheapest tiers are paused until about
   October 2026.

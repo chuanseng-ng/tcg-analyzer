@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 390" width="1160" height="390" role="img" aria-labelledby="inv-title inv-desc">
+  <title id="inv-title">TCG Grading Advisor — Six Core Architectural Invariants</title>
+  <desc id="inv-desc">Six non-negotiable architectural invariants: probability distributions instead of point grades, neutral condition feeding separate company models, honest uncertainty, immutable versioning, untrusted input with 7-day expiry, and provenance-gated training data.</desc>
+  <defs>
+    <linearGradient id="inv-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+  </defs>
+  <style>
+    .font { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 1.4px; }
+    .h1 { font-size: 18px; font-weight: 700; fill: #F8FAFC; }
+    .title { font-size: 14px; font-weight: 700; fill: #F8FAFC; }
+    .body { font-size: 12px; fill: #CBD5E1; }
+    .tag { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10.5px; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="2" y="2" width="1156" height="386" rx="18" fill="url(#inv-bg)" stroke="#1E293B" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="28" y="34" class="font eyebrow" fill="#818CF8">NON-NEGOTIABLE DESIGN CONSTRAINTS</text>
+  <text x="28" y="56" class="font h1">Six Load-Bearing Architectural Invariants</text>
+
+  <!-- ROW 1 -->
+  <!-- Card 1: Distributions, Not Points -->
+  <rect x="28" y="76" width="356" height="136" rx="12" fill="#0F172A" stroke="#0284C7" stroke-opacity="0.65" stroke-width="1.4"/>
+  <rect x="44" y="92" width="34" height="34" rx="8" fill="#0C4A6E"/>
+  <rect x="51" y="112" width="4" height="8" rx="1" fill="#38BDF8"/>
+  <rect x="58" y="104" width="4" height="16" rx="1" fill="#38BDF8"/>
+  <rect x="65" y="100" width="4" height="20" rx="1" fill="#7DD3FC"/>
+  <text x="90" y="106" class="font title">Distributions, Not Points</text>
+  <text x="90" y="122" class="tag" fill="#38BDF8">GradeDistribution · Σ P(g) ≈ 1</text>
+  <text x="44" y="148" class="font body">Every grade prediction is a full probability</text>
+  <text x="44" y="166" class="font body">distribution — never a guaranteed grade.</text>
+  <text x="44" y="188" class="font body" fill-opacity="0.78">Validated once in stdlib-only tcg-domain.</text>
+
+  <!-- Card 2: Neutral Condition -> Separate Models -->
+  <rect x="402" y="76" width="356" height="136" rx="12" fill="#0F172A" stroke="#4F46E5" stroke-opacity="0.7" stroke-width="1.4"/>
+  <rect x="418" y="92" width="34" height="34" rx="8" fill="#312E81"/>
+  <circle cx="435" cy="103" r="4" fill="#A5B4FC"/>
+  <circle cx="426" cy="117" r="3" fill="#818CF8"/>
+  <circle cx="435" cy="117" r="3" fill="#818CF8"/>
+  <circle cx="444" cy="117" r="3" fill="#818CF8"/>
+  <path d="M 435 107 L 426 114 M 435 107 L 435 114 M 435 107 L 444 114" stroke="#818CF8" stroke-width="1.4"/>
+  <text x="464" y="106" class="font title">Neutral Condition → Per-Company</text>
+  <text x="464" y="122" class="tag" fill="#A5B4FC">PSA · TAG · BGS (distinct math)</text>
+  <text x="418" y="148" class="font body">One neutral physical representation feeds</text>
+  <text x="418" y="166" class="font body">separate company predictors — preserving</text>
+  <text x="418" y="188" class="font body" fill-opacity="0.78">disagreement across scales (incl. BGS 9.5).</text>
+
+  <!-- Card 3: Honest Uncertainty -->
+  <rect x="776" y="76" width="356" height="136" rx="12" fill="#0F172A" stroke="#D97706" stroke-opacity="0.7" stroke-width="1.4"/>
+  <rect x="792" y="92" width="34" height="34" rx="8" fill="#78350F"/>
+  <path d="M 809 100 L 819 118 L 799 118 Z" fill="none" stroke="#FBBF24" stroke-width="2" stroke-linejoin="round"/>
+  <line x1="809" y1="106" x2="809" y2="112" stroke="#FBBF24" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="809" cy="115.5" r="1.2" fill="#FBBF24"/>
+  <text x="838" y="106" class="font title">Uncertainty Is a Valid Output</text>
+  <text x="838" y="122" class="tag" fill="#FBBF24">Uncertain[T] · insufficient_info</text>
+  <text x="792" y="148" class="font body">Unusable images stop the pipeline early;</text>
+  <text x="792" y="166" class="font body">unpriced grades are excluded, never zeroed.</text>
+  <text x="792" y="188" class="font body" fill-opacity="0.78">Honest refusal beats fabricated certainty.</text>
+
+  <!-- ROW 2 -->
+  <!-- Card 4: Immutable & Reproducible -->
+  <rect x="28" y="228" width="356" height="136" rx="12" fill="#0F172A" stroke="#059669" stroke-opacity="0.7" stroke-width="1.4"/>
+  <rect x="44" y="244" width="34" height="34" rx="8" fill="#064E3B"/>
+  <rect x="53" y="259" width="16" height="12" rx="2.5" fill="none" stroke="#34D399" stroke-width="2"/>
+  <path d="M 56 259 V 255 A 5 5 0 0 1 66 255 V 259" fill="none" stroke="#34D399" stroke-width="2"/>
+  <text x="90" y="258" class="font title">Immutable &amp; Reproducible</text>
+  <text x="90" y="274" class="tag" fill="#34D399">16 PG triggers · append-only</text>
+  <text x="44" y="300" class="font body">Catalog versions, grading rules, model IDs,</text>
+  <text x="44" y="318" class="font body">and market snapshots are never overwritten.</text>
+  <text x="44" y="340" class="font body" fill-opacity="0.78">Historical answers re-derive, never re-guess.</text>
+
+  <!-- Card 5: Untrusted Input & Privacy by Default -->
+  <rect x="402" y="228" width="356" height="136" rx="12" fill="#0F172A" stroke="#E11D48" stroke-opacity="0.65" stroke-width="1.4"/>
+  <rect x="418" y="244" width="34" height="34" rx="8" fill="#881337"/>
+  <path d="M 435 251 L 444 255 V 262 C 444 268 440 272 435 274 C 430 272 426 268 426 262 V 255 Z" fill="none" stroke="#FDA4AF" stroke-width="2" stroke-linejoin="round"/>
+  <text x="464" y="258" class="font title">Untrusted Input &amp; 7-Day Expiry</text>
+  <text x="464" y="274" class="tag" fill="#FDA4AF">EXIF strip · isolated worker</text>
+  <text x="418" y="300" class="font body">Streaming byte caps, pixel-bomb guards,</text>
+  <text x="418" y="318" class="font body">and zero-egress CV containers. Sessions</text>
+  <text x="418" y="340" class="font body" fill-opacity="0.78">auto-expire with objects-before-rows sweep.</text>
+
+  <!-- Card 6: Provenance-Gated Data -->
+  <rect x="776" y="228" width="356" height="136" rx="12" fill="#0F172A" stroke="#9333EA" stroke-opacity="0.7" stroke-width="1.4"/>
+  <rect x="792" y="244" width="34" height="34" rx="8" fill="#581C87"/>
+  <path d="M 802 262 L 807 267 L 817 256" fill="none" stroke="#D8B4FE" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="809" cy="261" r="10" fill="none" stroke="#C084FC" stroke-width="1.6"/>
+  <text x="838" y="258" class="font title">Provenance-Gated Training Data</text>
+  <text x="838" y="274" class="tag" fill="#D8B4FE">ADR 0008 · zero repo images</text>
+  <text x="792" y="300" class="font body">SQL CHECK blocks images without verified</text>
+  <text x="792" y="318" class="font body">commercial &amp; derivative rights. CI blocks</text>
+  <text x="792" y="340" class="font body" fill-opacity="0.78">card photos and model weights from Git.</text>
+</svg>

@@ -7,11 +7,27 @@ This is that policy. It is enforced by
 `services/api/src/tcg_api/analysis/retention.py`, which runs hourly inside the
 analysis worker.
 
+**Contents**
+- [The policy](#the-policy)
+  - [Economic configurations outside the cascade](#economic-configurations-outside-the-cascade)
+  - [Exemption 1: Post-grading feedback (180 days)](#exemption-1-post-grading-feedback-180-days)
+  - [Exemption 2: Consented training copies (until withdrawn)](#exemption-2-consented-training-copies-until-withdrawn)
+  - [Why expiry is the default rather than the exception](#why-expiry-is-the-default-rather-than-the-exception)
+
+```mermaid
+flowchart LR
+    Session["Anonymous Session<br/>(expires_at = +7d)"] -->|"Hourly purge_expired"| Obj["1. Delete S3 objects<br/>(uploads/ & normalized/)"]
+    Obj -->|"Objects gone first"| Rows["2. Cascade delete DB rows<br/>(sessions → analyses → images + economics)"]
+    Orphan["Unreferenced S3 keys<br/>(expired day prefix)"] -->|"Hourly sweep_orphans"| DelOrphan["Delete orphan objects"]
+    Feedback["grade_feedback<br/>(no photos/session · +180d)"] -->|"Hourly feedback sweep"| DelFB["Delete expired feedback"]
+    Consent["Consented training copy<br/>(training/ prefix)"] -->|"DELETE /training-consent/{code}"| Withdraw["Delete unversioned copy<br/>(RESTRICT if in dataset_members)"]
+```
+
 ## The policy
 
 **Everything a user gives this product is deleted seven days after their session
-started.** One row survives that, holds nothing a session held, and is named in
-the table below rather than left to be discovered.
+started.** Two documented exemptions carry their own lifecycle rules in the
+table below.
 
 | What | Kept for | Where it lives |
 | --- | --- | --- |
@@ -37,6 +53,8 @@ There is one period rather than several because there is one cascade:
 through `ON DELETE CASCADE`. A second horizon would be a second thing to keep in
 step, and a policy with an exception nobody tracks is not a policy.
 
+### Economic configurations outside the cascade
+
 **One row is outside that cascade and is swept anyway.** An analysis
 *references* its economic configuration — `analyses.economic_configuration_id`,
 spec §57 — rather than owning it, so `ON DELETE CASCADE` runs the wrong way and
@@ -46,6 +64,8 @@ and is not a fact about a printed card the way a market price is. So the sweep
 reads the identifiers before the cascade and deletes the rows after it, which is
 the order the foreign key's `RESTRICT` requires. The `economic_configurations`
 immutability trigger guards `UPDATE` and not `DELETE` for exactly this reason.
+
+### Exemption 1: Post-grading feedback (180 days)
 
 **One row has a horizon of its own.** Spec §68 asks a
 user what grade their card actually received, and the answer arrives weeks after
@@ -73,6 +93,8 @@ feedback row is a label with no features: it names no image, joins to no
 test holds that — §68's own diagram puts validation between a user's answer and
 any future training, and that validation is an operator reading the row by hand
 (`tcg-review-grade-feedback`), never a pipeline.
+
+### Exemption 2: Consented training copies (until withdrawn)
 
 **The second exemption is a photograph, and it is the one this document has been
 deferring since it was written.** ADR 0008 approves this product's own uploads as

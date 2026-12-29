@@ -8,4 +8,7 @@ Long-running inference runs as a background job and never blocks an HTTP
 request. Uploaded images are untrusted input — this worker runs isolated, with
 minimal privileges, and never executes files from upload directories.
 
-Populated in M2.
+In V1, worker orchestration runs as a separate container process out of
+`services/api/src/tcg_api/analysis/` (via the `worker` `uv` extra) so the job
+runner cannot drift from the API that enqueues it. This package remains the
+reserved logical boundary for future service extraction (spec §7).

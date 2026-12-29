@@ -100,12 +100,14 @@ updates:
           - version-update:semver-major
           - version-update:semver-minor
 
-  # The production overlay's one image of its own (#273). Caddy is the only
-  # internet-facing process, and it is pinned by digest beside its tag, so a
-  # pin nobody bumps is a proxy that quietly stops receiving fixes. The local
-  # file is not listed: its images are tag-pinned development conveniences.
+  # The production overlay's own image (`caddy`) and the local file's datastore
+  # images (`postgres`, `redis`, `rustfs`, `rustfs/rc`) that the production
+  # overlay inherits. Monitoring both directories ensures every production
+  # container image receives security updates.
   - package-ecosystem: docker-compose
-    directory: /infrastructure/deployment
+    directories:
+      - /infrastructure/deployment
+      - /infrastructure/local
     schedule:
       interval: weekly
       day: monday

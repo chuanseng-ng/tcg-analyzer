@@ -1,130 +1,44 @@
-# tcg-analyzer
+<div align="center">
 
-TCG Grading Advisor — photograph an ungraded Pokémon card, front and back, and
-get back its identity, its physical condition, a probability distribution over
-grades for each grading company, market values, the economics of grading it, and
-a recommendation on whether grading is worthwhile.
+<img src="docs/assets/icon.svg" alt="TCG Grading Advisor icon" width="112" height="112" />
 
-## What this is, and what it is not
+# TCG Grading Advisor (`tcg-analyzer`)
 
-**This is not an official grading service.** It does not authenticate cards, and
-it does not detect counterfeits. Its output is a probability distribution over
-grades — never a guaranteed grade, and never a promise about what a grading
-company will decide.
+**Photograph an ungraded Pokémon card, front and back — get its identity, physical condition, per-company grade probability distributions, market values, grading economics, and a clear recommendation on whether grading is worth the cost.**
 
-What it does is answer a question the grading companies do not: *given this
-card, in this condition, at today's prices, is paying to have it graded worth
-it?* Two independent halves produce that answer. The models predict the physical
-outcome; the economic engine decides whether that outcome is worth pursuing.
-Neither depends on the other's internals, and that separation is the single most
-load-bearing rule in the codebase.
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
+[![TypeScript / Next.js 15](https://img.shields.io/badge/Next.js-15%20%2F%20React%2019-000000?style=flat-square&logo=nextdotjs&logoColor=white)](apps/web/package.json)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Async%20API-009688?style=flat-square&logo=fastapi&logoColor=white)](services/api/pyproject.toml)
+[![PostgreSQL 17](https://img.shields.io/badge/PostgreSQL-17-4169E1?style=flat-square&logo=postgresql&logoColor=white)](docs/database.md)
+[![RustFS S3](https://img.shields.io/badge/Storage-RustFS%20S3-F97316?style=flat-square)](docs/adr/0013-the-object-store-is-rustfs.md)
+[![Redis + Celery](https://img.shields.io/badge/Queue-Redis%20%2B%20Celery-DC382D?style=flat-square&logo=redis&logoColor=white)](docs/development.md#background-jobs)
 
-## V1 scope
+[Quick Start](#run-the-whole-thing) · [Architecture](#architecture) · [V1 Scope](#v1-scope) · [Repository Layout](#repository-layout) · [Checks](#checks) · [Documentation](#documentation)
 
-| | |
-| --- | --- |
-| **Cards** | Pokémon, English and Japanese |
-| **Grading companies** | PSA, TAG, BGS |
-| **Input** | Ordinary front and back photographs, from a mobile camera or a desktop |
-| **Analysis** | Identification, centering, corners, edges, surface, manufacturing defects, condition confidence |
-| **Output** | A grade probability distribution per company, market values, grading economics, a recommendation |
-| **Economics** | SGD, with configurable grading, shipping, insurance, miscellaneous and selling costs |
-| **Sessions** | Anonymous. Mobile-first, desktop-compatible |
+</div>
 
-Deliberately **not** in V1: authentication, user accounts, collections,
-portfolio management, social features, counterfeit detection, slab analysis,
-crack-and-resubmit analysis, guided photography, grading submission, card
-selling, CGC, ARS, other TCGs, currencies other than SGD, and monetization.
+---
 
-They are excluded from the scope, not from the design: the architecture has to
-accommodate every one of them later without a rewrite.
+> [!IMPORTANT]
+> **This is not an official grading service.** It does not authenticate cards or detect counterfeits. Every grade prediction is a **probability distribution** (`Σ P(g) = 1`), never a guaranteed grade or promise of what PSA, TAG, or BGS will issue.
 
-## Architecture
+What it answers is the question grading companies do not: ***given this card, in this condition, at today's prices, is paying to grade it worth it?***
 
-Photographs become a neutral condition representation, that representation feeds
-a separate model per grading company, and the resulting distributions meet a
-pre-ingested market snapshot in the economic engine. Uncertainty is a valid
-answer at every step — `insufficient_information` is a legitimate result, and
-the pipeline stops rather than guessing when an image or an identification
-cannot support the next stage.
+Two strictly decoupled halves produce that answer — **the ML pipeline predicts the physical/graded outcome, and the economic engine decides whether that outcome is worth pursuing.** Neither imports or depends on the other's internals; that boundary is enforced in code and tests.
 
-The invariants that shape all of this — distributions rather than point grades,
-replaceable providers, immutable versioning, provenance-gated training data —
-are documented in **[`docs/architecture.md`](docs/architecture.md)**. Read it
-before making a structural change; the decisions behind it are recorded in
-[`docs/adr/`](docs/adr), and what each image-processing stage actually does is in
-[`docs/analysis-pipeline.md`](docs/analysis-pipeline.md).
+<p align="center">
+  <img src="docs/assets/pipeline-infographic.svg" alt="TCG Grading Advisor two-half architecture and end-to-end analysis pipeline" width="100%" />
+</p>
 
-### The reproducibility record
+---
 
-Spec §57 requires every analysis to record what it was computed against, so a
-historical answer can be re-derived rather than re-guessed. Eight fields, and
-`GET /analyses/{id}` reports them together under `reproducibility`:
-
-| field | in V1 |
-| --- | --- |
-| `analysis_id` | the analysis's own `id` |
-| `application_version` | the version of the service that ran it |
-| `card_database_version` | the published catalog identifier that was current |
-| `image_sha256` | a digest per side, of the bytes that were *stored* |
-| `model_bundle_version` | the composed condition version joined to the three per-company grading versions |
-| `grading_rules_version` | the three published standards in force at the claim, joined in slug order |
-| `market_snapshot_id` | null — nothing has ingested, so there is none to name |
-| `economic_configuration_id` | null — the economic engine is a later milestone |
-
-The values are captured when the run claims the analysis — never resolved when
-it is read — and a written field cannot be changed afterwards, because a trigger
-refuses it. A null is a documented absence rather than an omission: the economic
-configuration arrives later from the user, and an ingested price **does not
-exist yet**. Both version strings say what was *in force* when the run claimed
-the analysis, not which stages completed — a gate-refused analysis records them
-too — and `grading_rules_version` names all three companies because at the claim
-none has been selected yet (ADR 0011).
-
-[`docs/architecture.md`](docs/architecture.md) carries the reasoning, along with
-the `grading_rules`, `market_observations` and `market_snapshots` schemas that
-back three of these fields.
-
-## Repository layout
-
-| Path | Contents |
-| --- | --- |
-| `apps/` | TypeScript applications — `web` (Next.js) and `annotation` |
-| `services/` | Python services — `api`, `analysis`, `market-data`, `ingestion` |
-| `ml/` | Python ML modules — detection, condition, per-company grading, evaluation |
-| `packages/` | Shared Python libraries — domain, ports, economic engine |
-| `database/` | Migrations, seeds and fixtures |
-| `datasets/` | Dataset schemas, manifests and documentation — **never images** |
-| `infrastructure/` | Docker, local development, deployment |
-| `docs/` | Documentation and architecture decision records |
-| `tests/` | Repository-level tests |
-
-These are logical boundaries. They are not microservices in V1.
-
-Every directory carries a `README.md` describing its responsibility and the
-milestone that fills it.
-
-## Toolchain
-
-Two workspaces, split by language — see
-[ADR 0001](docs/adr/0001-language-boundaries-in-the-monorepo.md).
-
-| Workspace | Manager | Members |
-| --- | --- | --- |
-| TypeScript | pnpm (`pnpm-workspace.yaml`) | `apps/*` |
-| Python | uv (`pyproject.toml`) | `packages/*`, `services/*`, `ml/*` |
+## Quick Start
 
 ### Prerequisites
 
-- **Node** 20+ with pnpm. pnpm is pinned by the `packageManager` field and
-  provisioned by Corepack, which Node no longer bundles: install it once with
-  `npm install --global corepack`, then `corepack enable pnpm`. Prefix commands
-  with `corepack` (`corepack pnpm install`) if enabling shims needs
-  administrator rights.
-- **[uv](https://docs.astral.sh/uv/)**. The Python version is pinned in
-  `.python-version`; uv will fetch it.
-- **Docker**, with Compose v2.22+ — only for running the stack, not for the
-  tests. `docker compose version` reports both.
+- **Node 20+** with `pnpm` — pinned via `packageManager` and provisioned by Corepack (`npm install --global corepack && corepack enable pnpm`, or prefix with `corepack pnpm ...`).
+- **[uv](https://docs.astral.sh/uv/)** — Python version is pinned in `.python-version` and managed automatically by `uv`.
+- **Docker** with Compose **v2.22+** — only required to run the full stack, not for unit tests (`docker compose version`).
 
 ### Run the whole thing
 
@@ -132,30 +46,22 @@ Two workspaces, split by language — see
 docker compose -f infrastructure/local/docker-compose.yml up -d --wait
 ```
 
-That is the entire setup from a fresh clone. It starts PostgreSQL, RustFS and
-Redis, runs the migrations, then starts the API, the analysis worker, the web
-application and the internal annotation tool in dependency order.
+That single command brings up the entire stack from a fresh clone: PostgreSQL, RustFS, Redis, database migrations, bucket initialization, FastAPI, Celery worker (with beat sweeps), the consumer web app, and the internal annotation tool.
 
-| | |
-| --- | --- |
-| Web application | <http://localhost:3000> |
-| Annotation tool | <http://localhost:3001> — internal, never a public surface |
-| API | <http://localhost:8000> — `/health`, `/readiness`, `/docs` |
-| Object-store console | <http://localhost:9001> |
+| Surface | Local URL | Purpose |
+| --- | --- | --- |
+| **Web application** | <http://localhost:3000> | Consumer mobile-first grading advisor (`@tcg/web`) |
+| **Annotation tool** | <http://localhost:3001> | Internal dataset annotator (`@tcg/annotation`) — **never public** |
+| **FastAPI backend** | <http://localhost:8000> | REST API — `/health`, `/readiness`, `/docs` (OpenAPI) |
+| **Object-store console** | <http://localhost:9001> | RustFS S3-compatible bucket inspector |
 
-The landing page reports whether it can reach the API, so **"Analysis API
-reachable"** on <http://localhost:3000> means the whole stack is talking to
-itself.
+When <http://localhost:3000> shows **"Analysis API reachable"**, every layer of the stack is wired and talking.
 
-Swap `up` for `watch` to get hot reload — source changes are synced into the
-running containers. Stop with `down`, or `down -v` to discard the database and
-the bucket as well. See [`infrastructure/local`](infrastructure/local) for the
-full reference.
+- Swap `up` for `watch` for live hot reload (files sync into containers rather than bind-mounting).
+- Stop with `down`, or `down -v` to wipe the local database and object-store volumes.
+- For fast host-based development loops (what CI runs), see [`docs/development.md`](docs/development.md) and [`infrastructure/local/README.md`](infrastructure/local/README.md).
 
-The host-based workflows are the faster loop for a focused change, and they are
-what CI runs. [`docs/development.md`](docs/development.md) has them in full.
-
-### Commands
+### Local Workspace Setup
 
 ```bash
 cp .env.example .env    # local configuration; `.env` is never committed
@@ -164,81 +70,217 @@ uv sync --all-packages  # resolve all Python workspace members
 uv run pytest           # repository-level and per-package tests
 ```
 
+---
+
+## Architecture
+
+Photographs are sanitized, checked by an 11-condition quality gate, normalized into a raw 804×1104 artifact, distilled into a company-neutral condition representation, and scored independently by separate PSA, TAG, and BGS predictors. Those grade probability distributions then cross a pure domain boundary to meet a pre-ingested market snapshot and the user's SGD cost configuration inside the economic engine.
+
+<p align="center">
+  <img src="docs/assets/invariants-infographic.svg" alt="Six non-negotiable architectural invariants" width="100%" />
+</p>
+
+### Runtime & Deployment Topology
+
+Logical boundaries are kept clean in the monorepo without premature microservices: V1 deploys as **one API**, **one isolated CV/ML worker**, and **two Next.js frontends** backed by PostgreSQL, RustFS, and Redis.
+
+```mermaid
+flowchart LR
+    subgraph Clients["Frontends (Next.js 15 / React 19)"]
+        Web["apps/web<br/>Consumer UI (:3000)"]
+        Ann["apps/annotation<br/>Internal Annotator (:3001)<br/><i>internal ingress only</i>"]
+    end
+
+    subgraph Backend["Python Runtime (services/api)"]
+        API["FastAPI API (:8000)<br/>No OpenCV / No ML extras"]
+        Worker["Celery Worker + Beat<br/>Isolated zero-egress container<br/><i>worker uv extra (13 ML/CV pkgs)</i>"]
+    end
+
+    subgraph Data["Backing Stores"]
+        PG[("PostgreSQL 17<br/>25 tables · 16 triggers")]
+        S3[("RustFS (S3 API)<br/>Originals & 804×1104 PNGs")]
+        Redis[("Redis 8<br/>Celery broker & rate limits")]
+    end
+
+    Web -->|"/analyses, /cards, /grading-companies"| API
+    Ann -->|"/internal/annotation/*"| API
+    API -->|Enqueue jobs & rate limit| Redis
+    API -->|SQLAlchemy Core async| PG
+    API -->|ObjectStorage port| S3
+    Redis -->|Deliver analysis & sweeps| Worker
+    Worker -->|Read/write artifacts| S3
+    Worker -->|Atomic claim & commit| PG
+```
+
+### V1 Analysis Lifecycle
+
+Worker runs are idempotent and transactional: condition assessment and per-company grade prediction execute as soon as photographs pass the quality gate, while economics wait until the user confirms the card from the catalog and supplies their grading costs.
+
+```mermaid
+stateDiagram-v2
+    [*] --> created : POST /analyses
+    created --> uploaded : POST /analyses/{id}/images (front + back)
+    uploaded --> identifying : POST /analyses/{id}/run (worker claims row)
+
+    identifying --> awaiting_confirmation : Gate passes → Condition + PSA/TAG/BGS distributions committed
+    identifying --> failed : Unusable photo / timeout (60s soft) / stalled (15m sweep)
+
+    awaiting_confirmation --> analyzing : POST /analyses/{id}/confirm-card
+    analyzing --> calculating : POST /analyses/{id}/economic-configuration
+    calculating --> completed : Economic engine evaluates snapshot + costs
+
+    completed --> [*] : Expires after 7 days (objects-before-rows sweep)
+    failed --> [*]
+```
+
+### The Reproducibility Record
+
+Every analysis records the exact artifacts and versions it was computed against so historical answers can be re-derived rather than re-guessed. `GET /analyses/{id}` returns all eight fields under `reproducibility`, enforced write-once by a PostgreSQL `BEFORE UPDATE` trigger:
+
+| Field | Captured When | Value in V1 |
+| --- | --- | --- |
+| `analysis_id` | Creation | The analysis's own UUID |
+| `application_version` | Worker claim | Installed `tcg-api` distribution version that ran the job |
+| `card_database_version` | Worker claim | Current published catalog version identifier |
+| `image_sha256` | Upload | Per-side SHA-256 digest of the **stored** (metadata-stripped) bytes |
+| `model_bundle_version` | Worker claim | Composed condition version joined with the PSA, TAG, and BGS predictor versions |
+| `grading_rules_version` | Worker claim | All three published company standards in force at claim time, in slug order |
+| `market_snapshot_id` | Worker claim | Latest pre-ingested snapshot ID (`null` until a live `QuoteSource` ingests prices) |
+| `economic_configuration_id` | Cost submission | Immutable ID recorded when the user posts `POST /analyses/{id}/economic-configuration` (`null` until configured) |
+
+Read **[`docs/architecture.md`](docs/architecture.md)** before making structural changes, [`docs/analysis-pipeline.md`](docs/analysis-pipeline.md) for stage-by-stage CV/ML behavior, and [`docs/adr/`](docs/adr) for the 13 accepted Architecture Decision Records.
+
+---
+
+## V1 Scope
+
+| Dimension | Included in V1 | Deliberately Excluded (Designed for Later) |
+| --- | --- | --- |
+| **Cards** | Pokémon (English & Japanese) | Other TCGs (domain is already TCG-agnostic) |
+| **Grading Companies** | PSA (18 grades), TAG (18 grades), BGS (19 grades incl. `9.5`) | CGC, ARS (plug in via `GradingCompanyAdapter`) |
+| **Input & Analysis** | Front & back mobile/desktop photos; identification confirmation, centering, corners, edges, surface, confidence | Guided photography, slab analysis, crack-and-resubmit, counterfeit detection, defect overlays in consumer UI |
+| **Economics & Output** | Per-company grade distributions, market values, SGD grading/shipping/insurance/misc/selling costs, dual-basis ROI & recommendation | Global currencies, regional presets, direct grading submission, direct card selling, monetization |
+| **Sessions** | Anonymous 7-day expiring sessions, mobile-first & desktop-compatible | User accounts, authentication, collections, portfolio tracking, social features |
+
+---
+
+## Repository Layout
+
+| Path | Language / Role | Contents |
+| --- | --- | --- |
+| [`apps/`](apps/README.md) | TypeScript (`pnpm`) | `web` (Next.js consumer app) and `annotation` (internal dataset annotator) |
+| [`services/`](services/README.md) | Python (`uv`) | `api` (FastAPI + Celery worker + CLIs), plus logical placeholders `analysis`, `market-data`, `ingestion` |
+| [`ml/`](ml/README.md) | Python (`uv`) | `image-quality`, `card-detection`, `normalization`, `card-identification`, `centering`, `corners`, `edges`, `surface`, `condition`, `grading/{psa,tag,bgs}`, `evaluation` |
+| [`packages/`](packages/README.md) | Python (`uv`) | Shared pure libraries: `domain`, `grading-companies`, `market-data`, `economic-engine`, `shared` |
+| [`database/`](database/README.md) | SQL / Alembic | 26 linear migrations, catalog & grading-rule seeds, fixtures |
+| [`datasets/`](datasets/README.md) | Docs & Manifests | Provenance schemas, contributor grant, published JSON manifests — **never images** |
+| [`infrastructure/`](infrastructure/README.md) | Docker / Caddy | Local Compose stack, production overlay, multi-stage Dockerfiles |
+| [`docs/`](docs/README.md) | Markdown & SVGs | Architecture, API contract, runbooks, research audits, ADRs, and visual assets |
+| [`tests/`](tests/README.md) | Python (`pytest`) | Repo-wide architectural fitness functions (structure, docs, compose, predictor divergence, feedback wall) |
+
+Every directory carries its own `README.md` describing its boundary and responsibility.
+
+---
+
+## Toolchain & Configuration
+
+Two workspaces split strictly by language — see [ADR 0001](docs/adr/0001-language-boundaries-in-the-monorepo.md). Frontend API types are generated directly from FastAPI's OpenAPI schema rather than shared across languages.
+
+| Workspace | Package Manager | Members |
+| --- | --- | --- |
+| **TypeScript** | `pnpm` (`pnpm-workspace.yaml`) | `apps/*` |
+| **Python** | `uv` (`pyproject.toml`) | `packages/*`, `services/*`, `ml/*` |
+
 ### Configuration
 
-Every variable the stack reads is documented in [`.env.example`](.env.example)
-with a placeholder value. Copy it to `.env` and edit that — `.env` is
-gitignored, and no credential is ever committed (the project may be
-open-sourced). `tests/test_environment_example.py` fails if a setting exists in
-code but not in the example, so the two cannot drift.
+Every environment variable the stack reads is documented with safe local placeholders in [`.env.example`](.env.example). Copy it to `.env` (gitignored — never commit real credentials). `tests/test_environment_example.py` asserts exact bidirectional parity between code settings and `.env.example`.
 
-Configuration fails fast on a value that is wrong, and tolerates one that is
-absent. A malformed `TCG_API_DATABASE_URL` — an unparseable URL, or a
-synchronous driver where the engine is async — stops startup with a message
-naming the variable. An *unset* one does not: the API starts, `/health`
-answers, and `/readiness` reports `database: unavailable`, which is what a
-fresh clone looks like before PostgreSQL is running.
-
-The API's settings live in `services/api/src/tcg_api/config.py`; the web app's
-in `apps/web/lib/env.ts`. Nothing else reads the environment directly, because
-a variable only one module knows about is a variable that never reaches
-`.env.example`.
+- **Fail-fast on invalid values, tolerant on absence:** a malformed `TCG_API_DATABASE_URL` stops startup immediately with a clear error; an *unset* URL lets the API start so `/health` responds while `/readiness` reports `database: unavailable`.
+- **Single source of env reads:** backend settings live exclusively in [`services/api/src/tcg_api/config.py`](services/api/src/tcg_api/config.py), and frontend settings in [`apps/web/lib/env.ts`](apps/web/lib/env.ts) and [`apps/annotation/lib/env.ts`](apps/annotation/lib/env.ts).
 
 ### Checks
 
-CI runs exactly these, so a green run locally means a green run there. Nothing
-in the pipeline is a step you cannot reproduce yourself.
+CI runs these exact checks — a green local run matches CI:
 
 ```bash
-uv run ruff check .                     # lint
-uv run ruff format --check .            # formatting
-uv run mypy packages/domain/src packages/shared/src packages/grading-companies/src packages/market-data/src packages/economic-engine/src services/api/src ml/image-quality/src ml/card-detection/src ml/normalization/src ml/centering/src ml/corners/src ml/edges/src
-uv run pytest -m "not integration and not object_storage"   # both need Docker
+# Python lint, format, strict typecheck, and unit/architecture tests
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy packages/domain/src packages/shared/src packages/grading-companies/src packages/market-data/src packages/economic-engine/src services/api/src ml/image-quality/src ml/card-detection/src ml/normalization/src ml/centering/src ml/corners/src ml/edges/src ml/surface/src ml/condition/src ml/evaluation/src ml/grading/psa/src ml/grading/tag/src ml/grading/bgs/src
+uv run pytest -m "not integration and not object_storage and not network"
 
+# Consumer web app (@tcg/web)
 pnpm --filter @tcg/web lint
 pnpm --filter @tcg/web format:check
-pnpm --filter @tcg/web gen:api-types:check   # frontend types match the schema
+pnpm --filter @tcg/web gen:api-types:check
 pnpm --filter @tcg/web typecheck
 pnpm --filter @tcg/web test
-pnpm --filter @tcg/web e2e           # the browser journey; needs the Compose stack, seeded
+pnpm --filter @tcg/web build
+
+# Internal annotation tool (@tcg/annotation)
+pnpm --filter @tcg/annotation lint
+pnpm --filter @tcg/annotation format:check
+pnpm --filter @tcg/annotation gen:api-types:check
+pnpm --filter @tcg/annotation typecheck
+pnpm --filter @tcg/annotation test
+pnpm --filter @tcg/annotation build
+
+# Browser end-to-end journey (requires seeded Compose stack)
+pnpm --filter @tcg/web e2e
 ```
 
-If `gen:api-types:check` fails, the API's OpenAPI schema and the committed
-frontend types have diverged. Regenerate and commit:
+If `gen:api-types:check` fails, the FastAPI OpenAPI schema and committed TypeScript types have diverged. Regenerate and commit:
 
 ```bash
 pnpm --filter @tcg/web gen:api-types
+pnpm --filter @tcg/annotation gen:api-types
 ```
+
+---
 
 ## Contributing
 
-[`CONTRIBUTING.md`](CONTRIBUTING.md) has the working conventions: one primary
-capability per pull request, Conventional Commits, the PR description headings,
-and the Definition of Done a change has to meet before it is finished.
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for working conventions: one primary capability per PR, Conventional Commits, PR description headings, and the Definition of Done.
 
-Two of those rules are worth repeating here, because their cost is paid in the
-history rather than in review: **never commit model weights, training images,
-API keys or provider credentials**, and **do not skip hooks**. The project may
-be open-sourced later, so proprietary assets have to stay out of the history,
-not merely out of the working tree.
+> [!CAUTION]
+> **Never commit model weights, card/training photographs, API keys, or provider credentials**, and **never skip Git hooks**. Because this repository may be open-sourced, proprietary assets must never enter Git history.
+
+---
 
 ## Documentation
 
-| | |
-| --- | --- |
-| [`docs/architecture.md`](docs/architecture.md) | Domain architecture, the analysis pipeline, the invariants |
-| [`docs/analysis-pipeline.md`](docs/analysis-pipeline.md) | The quality gate, card detection, perspective normalization |
-| [`docs/api.md`](docs/api.md) | The HTTP endpoints, what each one refuses, and why |
-| [`docs/database.md`](docs/database.md) | Migrations, seeds, the catalog import, the test markers |
-| [`docs/development.md`](docs/development.md) | Host-based workflows — web, object storage, background jobs |
-| [`docs/retention.md`](docs/retention.md) | How long uploaded photographs are kept, and what deletes them |
-| [`docs/observability.md`](docs/observability.md) | The latency budgets, the events they are read from, and the first measurement |
-| [`docs/security-review.md`](docs/security-review.md) | Spec §55 and §56 read against the tree: a verdict per requirement, and the issues the gaps became |
-| [`docs/market-provider-research.md`](docs/market-provider-research.md) | The rubric, the survey, and the licensing determinations |
-| [`docs/adr/`](docs/adr) | Why things are the way they are, one decision per file |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Commits, pull requests, Definition of Done |
-| [`SECURITY.md`](SECURITY.md) | How to report a vulnerability privately, and what is in scope |
-| [`.env.example`](.env.example) | Every variable the stack reads |
-| `/docs` on the running API | The generated OpenAPI reference |
+Browse the full organized index in [`docs/README.md`](docs/README.md) or jump straight to a guide:
 
-Each directory also carries its own `README.md` describing what belongs in it.
+### Architecture & Contracts
+| Document | What You'll Find |
+| --- | --- |
+| [`docs/architecture.md`](docs/architecture.md) | Master rule, domain & pipeline diagrams, invariants, immutability, V1 boundary |
+| [`docs/analysis-pipeline.md`](docs/analysis-pipeline.md) | Stage-by-stage CV/ML pipeline (detection, quality gate, normalization, condition, grading) & worker bounds |
+| [`docs/api.md`](docs/api.md) | All 24 HTTP routes, refusal semantics, error codes, caching, rate limits, `/internal/annotation` |
+| [`docs/adr/`](docs/adr) | 13 accepted Architecture Decision Records (language split, storage port, ROI basis, provenance, RustFS) |
+
+### Development, Database & Operations
+| Document | What You'll Find |
+| --- | --- |
+| [`docs/development.md`](docs/development.md) | Host-based workflows, Docker build targets, Celery worker & beat sweeps, structured logging |
+| [`docs/database.md`](docs/database.md) | Alembic migrations, 14 operator CLIs, catalog import, dataset/market/model tables, pytest markers |
+| [`docs/retention.md`](docs/retention.md) | 7-day expiry policy, exemptions (`grade_feedback`, consented copies), and objects-before-rows sweeps |
+| [`docs/v1-trial-setup.md`](docs/v1-trial-setup.md) | Running a V1 beta trial locally or on the hosted production overlay |
+| [`infrastructure/deployment/README.md`](infrastructure/deployment/README.md) | Production Compose overlay, Caddy ingress allow-list, TLS Redis, IAM-scoped RustFS |
+
+### ML Corpus, Governance & Audits
+| Document | What You'll Find |
+| --- | --- |
+| [`docs/model-training-and-testing.md`](docs/model-training-and-testing.md) | Corpus-to-serving loop, Wilson sample-size math, evaluation harnesses, submission batches |
+| [`docs/rebuilding-the-corpus.md`](docs/rebuilding-the-corpus.md) | Disaster-recovery runbook to rebuild `tcg_corpus` from committed manifests and originals |
+| [`docs/observability.md`](docs/observability.md) | Dated baseline of the 8 telemetry signals, latency budgets, and CI measurements |
+| [`docs/security-review.md`](docs/security-review.md) | Dated security audit of upload, isolation, and deployment controls |
+| [`docs/market-provider-research.md`](docs/market-provider-research.md) | 13-candidate market-data provider rubric and licensing survey (backs ADR 0006) |
+| [`docs/training-image-provenance-research.md`](docs/training-image-provenance-research.md) | 15-source training-image provenance and copyright analysis (backs ADR 0008) |
+| [`docs/image-quality-gate-research.md`](docs/image-quality-gate-research.md) | Empirical calibration measurements of the quality gate against real photographs |
+
+### Policies & Live Reference
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — Commits, pull requests, and Definition of Done
+- [`SECURITY.md`](SECURITY.md) — Private vulnerability disclosure and security scope
+- [`.env.example`](.env.example) — Complete environment variable catalog
+- `/docs` on the running API — Live generated OpenAPI reference

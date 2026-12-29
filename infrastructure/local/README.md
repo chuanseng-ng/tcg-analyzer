@@ -10,16 +10,18 @@ docker compose -f infrastructure/local/docker-compose.yml up -d --wait
 ```
 
 That is M0's acceptance criterion: a fresh clone reaches a running application
-with no setup step. It starts PostgreSQL and RustFS, creates the bucket, runs the migrations, then
-starts the API, the web app and the internal annotation tool in dependency
-order.
+with no setup step. It starts PostgreSQL, RustFS and Redis, creates the bucket,
+runs the migrations, then starts the API, the Celery worker (with embedded
+beat), the web app and the internal annotation tool in dependency order.
 
 | Service | Address | What it is |
 | --- | --- | --- |
-| `web` | <http://localhost:3000> | Next.js application |
+| `web` | <http://localhost:3000> | Next.js consumer application |
 | `annotation` | <http://localhost:3001> | Internal annotation tool — **not a public surface** |
 | `api` | <http://localhost:8000> | FastAPI service — `/health`, `/readiness`, `/docs` |
+| `worker` | — | Isolated Celery worker + embedded beat (`worker` uv extra with OpenCV & ML packages) |
 | `postgres` | `localhost:5432` | PostgreSQL 17 |
+| `redis` | `localhost:6379` | Redis 8 (Celery broker & shared rate-limit store) |
 | `storage` | <http://localhost:9000> | RustFS, S3 API — console on <http://localhost:9001> |
 | `storage-init` | — | one-shot `rc mb` that creates the bucket, then exits |
 | `migrate` | — | one-shot `alembic upgrade head`, then exits |

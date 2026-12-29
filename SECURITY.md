@@ -20,9 +20,10 @@ versions, and there is nothing to back-port a fix to.
 
 ## In scope
 
-- The public API: `/analyses/*`, `/cards/*`, `/grading-companies`,
-  `/health`, `/readiness`. [`docs/api.md`](docs/api.md) says what each endpoint
-  refuses and why.
+- The public API: `/analyses/*`, `/cards/*`, `/catalog/version`,
+  `/grading-companies`, `/feedback/*`, `/training-consent*`, `/health`,
+  `/readiness`. [`docs/api.md`](docs/api.md) says what each endpoint refuses
+  and why.
 - The upload path — `POST /analyses/{id}/images` — and the worker that decodes
   the photographs it stores. Uploaded images are untrusted input; the worker
   runs OpenCV over them.
