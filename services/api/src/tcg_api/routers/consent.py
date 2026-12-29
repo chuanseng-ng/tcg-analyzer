@@ -49,10 +49,9 @@ from tcg_api.datasets.consent import (
     retain,
     withdraw,
 )
+from tcg_api.dependencies import analysis_session, object_storage, owned_analysis
 from tcg_api.errors import ApiError, ErrorCode, ErrorResponse
 from tcg_api.rate_limit import analysis_rate_limit
-from tcg_api.routers.analyses import analysis_session, object_storage
-from tcg_api.routers.economics import owned_analysis
 
 router = APIRouter(tags=["training consent"])
 

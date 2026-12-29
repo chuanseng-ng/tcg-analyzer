@@ -379,22 +379,26 @@ def test_restoring_a_corpus_pulls_in_neither_opencv_nor_the_analysis_stages() ->
 # ---------------------------------------------------------------------------
 # Spec §68's feedback never reaches training — #270
 # ---------------------------------------------------------------------------
-#: Every module under `tcg_api.datasets`. The corpus side of the wall: these
-#: build dataset versions, and a report a user sent back must not be reachable
-#: from any of them.
-DATASET_MODULES = (
-    "tcg_api.datasets.annotation",
-    "tcg_api.datasets.consent",
-    "tcg_api.datasets.deduplication",
-    "tcg_api.datasets.fingerprints",
-    "tcg_api.datasets.ingestion",
-    "tcg_api.datasets.normalization",
-    "tcg_api.datasets.outcomes",
-    "tcg_api.datasets.restore",
-    "tcg_api.datasets.splitting",
-    "tcg_api.datasets.tables",
-    "tcg_api.datasets.versioning",
-)
+def _discover_dataset_modules() -> tuple[str, ...]:
+    import pkgutil
+
+    import tcg_api.datasets as datasets_pkg
+
+    discovered = sorted(
+        info.name
+        for info in pkgutil.iter_modules(
+            datasets_pkg.__path__,
+            prefix=f"{datasets_pkg.__name__}.",
+        )
+    )
+    assert discovered, "expected at least one module under tcg_api.datasets"
+    return tuple(discovered)
+
+
+#: Every module under `tcg_api.datasets`, discovered automatically so newly
+#: added corpus builders (e.g. `batch_ingestion`, `evaluation`,
+#: `grade_evaluation`) cannot silently bypass feedback-isolation checks.
+DATASET_MODULES = _discover_dataset_modules()
 
 
 @pytest.mark.parametrize("module", DATASET_MODULES)
@@ -461,3 +465,33 @@ def test_minting_a_return_code_needs_nothing_but_the_standard_library() -> None:
     pulled = _modules_matching("tcg_api.feedback", after_importing="tcg_api.codes")
 
     assert pulled == []
+
+
+def test_routers_never_import_sibling_routers() -> None:
+    """Routers are thin HTTP adapters; shared helpers live in dependencies/services."""
+    import ast
+    from pathlib import Path
+
+    import tcg_api.routers as routers_pkg
+
+    routers_dir = Path(routers_pkg.__file__).parent
+    violations: list[str] = []
+    for path in sorted(routers_dir.glob("*.py")):
+        if path.name == "__init__.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and node.module.startswith("tcg_api.routers")
+            ):
+                violations.append(f"{path.name}:{node.lineno} imports {node.module}")
+            elif isinstance(node, ast.Import):
+                violations.extend(
+                    f"{path.name}:{node.lineno} imports {alias.name}"
+                    for alias in node.names
+                    if alias.name.startswith("tcg_api.routers")
+                )
+
+    assert violations == [], f"Cross-router imports found: {violations}"

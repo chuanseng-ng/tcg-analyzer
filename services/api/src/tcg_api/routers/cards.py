@@ -33,7 +33,7 @@ UUID rather than an obviously missing route.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import Sequence
 from datetime import date
 from typing import Annotated, Any, Final
 from uuid import UUID
@@ -52,8 +52,7 @@ from tcg_domain.repository import (
     CardRepository,
 )
 
-from tcg_api.catalog.cards import PostgresCardRepository
-from tcg_api.database import get_session_factory
+from tcg_api.dependencies import card_repository
 from tcg_api.errors import ApiError, ErrorCode, ErrorResponse
 
 __all__ = [
@@ -197,30 +196,6 @@ class CardResponse(BaseModel):
     external_ids: list[CardExternalIdResponse] = Field(
         description="Every external database identifier recorded for this card.",
     )
-
-
-async def card_repository() -> AsyncIterator[CardRepository]:
-    """Yield the repository for one request. A dependency so tests can override it.
-
-    Building the session factory sits inside the guard for the reason
-    `routers/catalog.py` gives: it reads `TCG_API_DATABASE_URL`, and an unset or
-    malformed value should be the same 503 as an unreachable database rather
-    than a 500. A deployment without a database configured has no catalog to
-    read, which is not something unexpected having happened.
-    """
-    try:
-        factory = get_session_factory()
-    except Exception as error:
-        logger.warning("catalog.session_factory_unavailable", exc_info=True)
-        raise ApiError(
-            ErrorCode.PROVIDER_ERROR,
-            _UNREACHABLE,
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            details={"reason": "catalog_unreachable"},
-        ) from error
-
-    async with factory() as session:
-        yield PostgresCardRepository(session)
 
 
 def _response(card: Card, external_ids: Sequence[CardExternalId]) -> CardResponse:
