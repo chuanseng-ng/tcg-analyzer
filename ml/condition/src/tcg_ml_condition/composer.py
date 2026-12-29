@@ -137,25 +137,37 @@ def assess(
     from the record, never from the normalizer's current thresholds).
     Default thresholds only — a caller wanting custom ones runs the
     analyzers itself and hands :func:`compose` the outputs.
+
+    Each side's PNG is decoded once and shared across all four axis analyzers
+    (2 decodes per card instead of 8).
     """
-    sides: dict[ImageSide, tuple[bytes, BoundingBox]] = {
-        ImageSide.FRONT: (front, front_card_frame),
-        ImageSide.BACK: (back, back_card_frame),
+    import cv2
+    import numpy as np
+    from cv2.typing import MatLike
+
+    decoded_front: MatLike | None = cv2.imdecode(np.frombuffer(front, np.uint8), cv2.IMREAD_COLOR)
+    decoded_back: MatLike | None = cv2.imdecode(np.frombuffer(back, np.uint8), cv2.IMREAD_COLOR)
+
+    sides: dict[ImageSide, tuple[bytes, BoundingBox, MatLike | None]] = {
+        ImageSide.FRONT: (front, front_card_frame, decoded_front),
+        ImageSide.BACK: (back, back_card_frame, decoded_back),
     }
     return compose(
         centering=centering_of(
-            measure(front, card_frame=front_card_frame),
-            measure(back, card_frame=back_card_frame),
+            measure(front, card_frame=front_card_frame, decoded=decoded_front),
+            measure(back, card_frame=back_card_frame, decoded=decoded_back),
         ),
         corners={
-            side: classify_corners(data, card_frame=frame) for side, (data, frame) in sides.items()
+            side: classify_corners(data, card_frame=frame, decoded=img)
+            for side, (data, frame, img) in sides.items()
         },
         edges={
-            side: classify_edges(data, card_frame=frame) for side, (data, frame) in sides.items()
+            side: classify_edges(data, card_frame=frame, decoded=img)
+            for side, (data, frame, img) in sides.items()
         },
         surface={
-            side: classify_surface(data, side=side, card_frame=frame)
-            for side, (data, frame) in sides.items()
+            side: classify_surface(data, side=side, card_frame=frame, decoded=img)
+            for side, (data, frame, img) in sides.items()
         },
     )
 

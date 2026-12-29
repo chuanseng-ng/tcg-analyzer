@@ -57,6 +57,7 @@ from typing import Final
 
 import cv2
 import numpy as np
+from cv2.typing import MatLike
 from numpy.typing import NDArray
 from tcg_domain.annotation import DefectSeverity, EdgeLabel, EdgeRegion
 from tcg_domain.condition import BoundingBox, RegionFinding
@@ -101,6 +102,7 @@ def classify(
     *,
     card_frame: BoundingBox,
     thresholds: EdgeThresholds = DEFAULT_EDGE_THRESHOLDS,
+    decoded: MatLike | None = None,
 ) -> Uncertain[Mapping[EdgeRegion, RegionFinding]]:
     """Classify one side's four edges from its normalized artifact.
 
@@ -111,6 +113,8 @@ def classify(
             record. `BoundingBox(0, 0, 1, 1)` is a pre-#194 artifact whose
             card really does reach the edges.
         thresholds: What counts as whitening. Replace wholesale or not at all.
+        decoded: Optional pre-decoded BGR array so callers composing multiple
+            analyzers over one artifact avoid redundant ``cv2.imdecode`` calls.
 
     Returns:
         A mapping carrying exactly the four `EdgeRegion` keys — the shape
@@ -119,16 +123,20 @@ def classify(
         An edge that cannot be judged individually is the `unknown` label,
         never a missing key.
     """
-    decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-    if decoded is None:
+    image = (
+        decoded
+        if decoded is not None
+        else cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    )
+    if image is None:
         return InsufficientInformation(_UNDECODABLE)
 
-    height, width = decoded.shape[:2]
+    height, width = image.shape[:2]
     left = round(card_frame.x * width)
     top = round(card_frame.y * height)
     crop_width = round(card_frame.width * width)
     crop_height = round(card_frame.height * height)
-    card = decoded[top : top + crop_height, left : left + crop_width]
+    card = image[top : top + crop_height, left : left + crop_width]
     # The gate reads the slice's actual shape, not the intended dimensions:
     # a run must fit between the two corner exclusions in both axes, and
     # opposite edges' bands must not overlap. An edge run one pixel short of
@@ -161,36 +169,44 @@ def classify(
     return MappingProxyType(findings)
 
 
-def _band_masks(
-    shape: tuple[int, int], region: EdgeRegion, thresholds: EdgeThresholds
-) -> tuple[_Mask, _Mask]:
-    """The detection and reference bands for one edge, in card coordinates.
-
-    Each region's depth axis runs inward from its own card edge — detection
-    at depth ``[inset, inset + band)``, reference one band deeper — and both
-    bands span the edge minus ``corner_exclusion_px`` at either end, which
-    is the corner/edge boundary. Built on the card's own grid, so no
-    orientation flip exists to undo when the bounding box is placed.
-    """
-    card_height, card_width = shape
+def _band_slices(
+    near_white: _Mask, region: EdgeRegion, thresholds: EdgeThresholds
+) -> tuple[_Mask, _Mask, tuple[int, int]]:
+    """Slice detection and reference bands directly as O(1) views in card coords."""
+    card_height, card_width = near_white.shape
     inset = thresholds.edge_inset_px
     band = thresholds.edge_band_px
     exclusion = thresholds.corner_exclusion_px
 
-    rows, columns = np.mgrid[0:card_height, 0:card_width]
     if region is EdgeRegion.TOP:
-        depth, along, length = rows, columns, card_width
+        row_start = inset
+        col_start = exclusion
+        detection = near_white[row_start : row_start + band, col_start : card_width - exclusion]
+        reference = near_white[
+            row_start + band : row_start + 2 * band, col_start : card_width - exclusion
+        ]
     elif region is EdgeRegion.BOTTOM:
-        depth, along, length = card_height - 1 - rows, columns, card_width
+        row_start = card_height - inset - band
+        col_start = exclusion
+        detection = near_white[row_start : card_height - inset, col_start : card_width - exclusion]
+        reference = near_white[
+            card_height - inset - 2 * band : row_start, col_start : card_width - exclusion
+        ]
     elif region is EdgeRegion.LEFT:
-        depth, along, length = columns, rows, card_height
+        row_start = exclusion
+        col_start = inset
+        detection = near_white[row_start : card_height - exclusion, col_start : col_start + band]
+        reference = near_white[
+            row_start : card_height - exclusion, col_start + band : col_start + 2 * band
+        ]
     else:
-        depth, along, length = card_width - 1 - columns, rows, card_height
-
-    in_run = (along >= exclusion) & (along < length - exclusion)
-    detection = (depth >= inset) & (depth < inset + band) & in_run
-    reference = (depth >= inset + band) & (depth < inset + 2 * band) & in_run
-    return detection, reference
+        row_start = exclusion
+        col_start = card_width - inset - band
+        detection = near_white[row_start : card_height - exclusion, col_start : card_width - inset]
+        reference = near_white[
+            row_start : card_height - exclusion, card_width - inset - 2 * band : col_start
+        ]
+    return detection, reference, (row_start, col_start)
 
 
 def _classify_edge(
@@ -201,16 +217,15 @@ def _classify_edge(
     artifact_size: tuple[int, int],
     thresholds: EdgeThresholds,
 ) -> RegionFinding:
-    detection, reference = _band_masks(near_white.shape, region, thresholds)
+    detection, reference, detection_offset = _band_slices(near_white, region, thresholds)
 
-    if (near_white & reference).sum() / reference.sum() >= thresholds.white_border_fraction:
+    if int(reference.sum()) / reference.size >= thresholds.white_border_fraction:
         return RegionFinding(
             label=EdgeLabel.UNKNOWN,
             confidence=Confidence.of(_UNKNOWN_CONFIDENCE),
         )
 
-    core = near_white & detection
-    area_mm2 = float(core.sum()) / _PX_PER_MM2
+    area_mm2 = float(detection.sum()) / _PX_PER_MM2
     clean_max = thresholds.clean_max_area_mm2
     if area_mm2 <= clean_max:
         margin = min(1.0, (clean_max - area_mm2) / clean_max)
@@ -230,25 +245,32 @@ def _classify_edge(
         label=EdgeLabel.WHITENING,
         confidence=Confidence.of(_CONFIDENCE_FLOOR + _CONFIDENCE_SPAN * margin),
         severity=severity,
-        bounding_box=_core_box(core, card_origin=card_origin, artifact_size=artifact_size),
+        bounding_box=_core_box(
+            detection,
+            band_origin=detection_offset,
+            card_origin=card_origin,
+            artifact_size=artifact_size,
+        ),
     )
 
 
 def _core_box(
     core: _Mask,
     *,
+    band_origin: tuple[int, int],
     card_origin: tuple[int, int],
     artifact_size: tuple[int, int],
 ) -> BoundingBox:
     """The tight box around the detected core, as artifact fractions (§17).
 
     `core` is non-empty by construction — the caller only asks past the
-    clean threshold — and it already lies in card coordinates, so the card's
-    origin alone places the box in the artifact.
+    clean threshold — and `band_origin` shifts the slice back into card
+    coordinates before `card_origin` places it in the artifact.
     """
     rows, columns = np.nonzero(core)
-    row_first, row_last = int(rows.min()), int(rows.max())
-    column_first, column_last = int(columns.min()), int(columns.max())
+    row_offset, col_offset = band_origin
+    row_first, row_last = int(rows.min()) + row_offset, int(rows.max()) + row_offset
+    column_first, column_last = int(columns.min()) + col_offset, int(columns.max()) + col_offset
 
     left, top = card_origin
     width, height = artifact_size

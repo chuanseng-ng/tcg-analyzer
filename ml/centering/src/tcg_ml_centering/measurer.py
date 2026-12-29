@@ -151,6 +151,7 @@ def measure(
     *,
     card_frame: BoundingBox,
     thresholds: CenteringThresholds = DEFAULT_CENTERING_THRESHOLDS,
+    decoded: MatLike | None = None,
 ) -> Uncertain[SideCentering]:
     """Measure one side's centering from its normalized artifact.
 
@@ -161,22 +162,28 @@ def measure(
             record. `BoundingBox(0, 0, 1, 1)` is a pre-#194 artifact whose
             card really does reach the edges.
         thresholds: What counts as a frame. Replace wholesale or not at all.
+        decoded: Optional pre-decoded BGR array so callers composing multiple
+            analyzers over one artifact avoid redundant ``cv2.imdecode`` calls.
 
     Returns:
         The side's ratios, or `InsufficientInformation` naming why not.
     """
-    decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-    if decoded is None:
+    image = (
+        decoded
+        if decoded is not None
+        else cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    )
+    if image is None:
         return InsufficientInformation(_UNDECODABLE)
 
-    height, width = decoded.shape[:2]
+    height, width = image.shape[:2]
     left = round(card_frame.x * width)
     top = round(card_frame.y * height)
     crop_width = round(card_frame.width * width)
     crop_height = round(card_frame.height * height)
     if crop_width < 50 or crop_height < 50:
         return InsufficientInformation(_CARD_TOO_SMALL)
-    card = decoded[top : top + crop_height, left : left + crop_width]
+    card = image[top : top + crop_height, left : left + crop_width]
 
     gray = cv2.cvtColor(card, cv2.COLOR_BGR2GRAY)
     frame = _inner_frame(gray, thresholds=thresholds)

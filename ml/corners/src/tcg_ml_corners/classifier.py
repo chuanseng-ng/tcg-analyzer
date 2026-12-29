@@ -53,6 +53,7 @@ from typing import Final
 
 import cv2
 import numpy as np
+from cv2.typing import MatLike
 from numpy.typing import NDArray
 from tcg_domain.annotation import CornerLabel, CornerRegion, DefectSeverity
 from tcg_domain.condition import BoundingBox, RegionFinding
@@ -106,6 +107,7 @@ def classify(
     *,
     card_frame: BoundingBox,
     thresholds: CornerThresholds = DEFAULT_CORNER_THRESHOLDS,
+    decoded: MatLike | None = None,
 ) -> Uncertain[Mapping[CornerRegion, RegionFinding]]:
     """Classify one side's four corners from its normalized artifact.
 
@@ -116,6 +118,8 @@ def classify(
             record. `BoundingBox(0, 0, 1, 1)` is a pre-#194 artifact whose
             card really does reach the edges.
         thresholds: What counts as whitening. Replace wholesale or not at all.
+        decoded: Optional pre-decoded BGR array so callers composing multiple
+            analyzers over one artifact avoid redundant ``cv2.imdecode`` calls.
 
     Returns:
         A mapping carrying exactly the four `CornerRegion` keys — the shape
@@ -124,11 +128,15 @@ def classify(
         A corner that cannot be judged individually is the `unknown` label,
         never a missing key.
     """
-    decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-    if decoded is None:
+    image = (
+        decoded
+        if decoded is not None
+        else cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    )
+    if image is None:
         return InsufficientInformation(_UNDECODABLE)
 
-    height, width = decoded.shape[:2]
+    height, width = image.shape[:2]
     left = round(card_frame.x * width)
     top = round(card_frame.y * height)
     crop_width = round(card_frame.width * width)
@@ -138,7 +146,7 @@ def classify(
     # The rounded rect can overshoot the image by a pixel when both round()s
     # go up; numpy slicing clamps it, and everything downstream reads the
     # slice's actual shape rather than these intended dimensions.
-    card = decoded[top : top + crop_height, left : left + crop_width]
+    card = image[top : top + crop_height, left : left + crop_width]
 
     hsv = cv2.cvtColor(card, cv2.COLOR_BGR2HSV)
     raw = (hsv[:, :, 1] <= thresholds.max_white_saturation) & (

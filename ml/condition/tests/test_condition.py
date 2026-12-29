@@ -458,3 +458,23 @@ def test_everything_assessed_and_nothing_found_is_an_empty_tuple() -> None:
     assessment = composed()
 
     assert assessment.manufacturing_defects == ()
+
+
+def test_assess_decodes_each_side_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All four axis analyzers share one decoded array per side instead of 8x imdecode."""
+    calls = 0
+    real_imdecode = cv2.imdecode
+
+    def counting_imdecode(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        return real_imdecode(*args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(cv2, "imdecode", counting_imdecode)
+    ok, encoded = cv2.imencode(".png", a_plain_card())
+    assert ok
+    png = encoded.tobytes()
+
+    assess(png, png, front_card_frame=CARD_FRAME, back_card_frame=CARD_FRAME)
+
+    assert calls == 2

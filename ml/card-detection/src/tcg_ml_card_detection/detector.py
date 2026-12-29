@@ -318,6 +318,7 @@ def detect(
     data: bytes,
     *,
     thresholds: DetectionThresholds = DEFAULT_DETECTION_THRESHOLDS,
+    decoded: MatLike | None = None,
 ) -> Uncertain[CardGeometry]:
     """Locate the card in one photograph.
 
@@ -325,6 +326,8 @@ def detect(
         data: The stored image, JPEG or PNG.
         thresholds: What counts as a card, and what counts as a sleeve around
             one. Recorded by the caller alongside the verdict it produced.
+        decoded: Optional pre-decoded BGR array to avoid redundant ``imdecode``
+            when chained with the quality gate and normalizer.
 
     Returns:
         A :class:`~tcg_domain.card_geometry.CardGeometry` whose corners are in
@@ -332,7 +335,11 @@ def detect(
         :class:`~tcg_domain.confidence.InsufficientInformation` when no card
         could be located.
     """
-    colour = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    colour = (
+        decoded
+        if decoded is not None
+        else cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    )
     if colour is None:
         return InsufficientInformation(_UNDECODABLE)
 

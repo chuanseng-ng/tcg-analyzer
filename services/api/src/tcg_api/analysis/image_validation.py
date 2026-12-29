@@ -245,14 +245,40 @@ def _strip_jpeg(data: bytes) -> bytes:
 
         if marker == _SOS:
             out += bytes((0xFF, marker)) + data[marker_at + 1 : segment_end]
-            out += data[segment_end:]
-            return bytes(out)
+            # Walk the byte-stuffed entropy-coded scan until the next real
+            # marker (0xFF followed by a byte other than 0x00, 0xFF, or RST0-7).
+            # This stops cleanly at EOI (dropping trailing junk) and also
+            # resumes stripping inter-scan metadata in progressive JPEGs.
+            scan_start = segment_end
+            cursor = segment_end
+            while cursor < end_of_data:
+                ff = data.find(0xFF, cursor)
+                if ff == -1 or ff + 1 >= end_of_data:
+                    raise InvalidImage(_NOT_DECODABLE)
+                next_byte = data[ff + 1]
+                if next_byte == 0x00 or 0xD0 <= next_byte <= 0xD7:
+                    cursor = ff + 2
+                    continue
+                if next_byte == 0xFF:
+                    # Fill bytes inside scan precede the next marker.
+                    out += data[scan_start:ff]
+                    position = ff
+                    break
+                out += data[scan_start:ff]
+                if next_byte == 0xD9:
+                    out += b"\xff\xd9"
+                    return bytes(out)
+                position = ff
+                break
+            else:
+                raise InvalidImage(_NOT_DECODABLE)
+            continue
 
         if marker not in _DROPPED:
             out += bytes((0xFF, marker)) + data[marker_at + 1 : segment_end]
         position = segment_end
 
-    # No scan: the file described an image and never contained one.
+    # No EOI / scan: the file described an image and never completed one.
     raise InvalidImage(_NOT_DECODABLE)
 
 

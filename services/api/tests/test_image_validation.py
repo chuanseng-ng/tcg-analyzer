@@ -287,6 +287,18 @@ def test_stripping_a_jpeg_changes_no_pixel() -> None:
     assert pixels_of(validated.data) == pixels_of(carrying)
 
 
+def test_a_jpegs_trailing_bytes_after_eoi_do_not_survive() -> None:
+    """Polyglot or trailing payload bytes appended past EOI must not enter storage."""
+    trailer = b"TRAILING-PERSONAL-PAYLOAD-AFTER-EOI"
+    carrying = a_jpeg() + trailer
+
+    validated = validate_image(carrying, max_pixels=GENEROUS_PIXELS)
+
+    assert trailer not in validated.data
+    assert validated.data.endswith(b"\xff\xd9")
+    assert pixels_of(validated.data) == pixels_of(carrying)
+
+
 def test_stripping_a_png_changes_no_pixel() -> None:
     text = PngImagePlugin.PngInfo()
     text.add_text("Comment", "taken at home")

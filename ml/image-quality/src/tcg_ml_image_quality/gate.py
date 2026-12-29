@@ -110,6 +110,7 @@ def assess(
     *,
     thresholds: QualityThresholds = DEFAULT_THRESHOLDS,
     geometry: Uncertain[CardGeometry] | None = None,
+    decoded: MatLike | None = None,
 ) -> QualityReport:
     """Judge one photograph against spec §19's eleven conditions.
 
@@ -122,6 +123,8 @@ def assess(
             conditions that need the card located; an
             :class:`~tcg_domain.confidence.InsufficientInformation` and `None`
             both leave them undetermined, with different reasons.
+        decoded: Optional pre-decoded BGR array to avoid redundant ``imdecode``
+            when chained with detection and normalization.
 
     Returns:
         A report carrying all eleven conditions, a `[0, 1]` score and the
@@ -130,7 +133,11 @@ def assess(
     Raises:
         UnreadableImage: If the bytes do not decode.
     """
-    colour = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    colour = (
+        decoded
+        if decoded is not None
+        else cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    )
     if colour is None:
         raise UnreadableImage("The stored image could not be decoded.")
 
