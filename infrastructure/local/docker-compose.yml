@@ -67,7 +67,7 @@ services:
     # between ordinary PostgreSQL and Supabase, so local development runs the
     # lowest common denominator and nothing gets to depend on an extension that
     # only one of them has.
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     <<: *hardening
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-tcg}
