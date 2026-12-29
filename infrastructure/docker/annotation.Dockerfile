@@ -44,7 +44,9 @@ ENV PNPM_HOME=/pnpm \
     PATH="/pnpm:$PATH" \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     NEXT_TELEMETRY_DISABLED=1
-RUN npm install --global corepack && corepack enable
+RUN npm install --global corepack \
+    && corepack enable \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm
 
 # Uploaded card images are untrusted input, and nothing here needs root. The
 # same uid/gid as the API image, so the two are consistent when a future
