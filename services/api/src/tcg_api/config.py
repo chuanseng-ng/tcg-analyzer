@@ -26,7 +26,7 @@ from functools import lru_cache
 from typing import Annotated, Final, Literal
 from urllib.parse import urlparse
 
-from pydantic import AfterValidator, Field, SecretStr
+from pydantic import AfterValidator, BeforeValidator, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, NoSuchModuleError
@@ -190,6 +190,18 @@ class Settings(BaseSettings):
         description="SQLAlchemy URL, e.g. postgresql+asyncpg://tcg:tcg@localhost:5432/tcg",
     )
     """Where PostgreSQL lives. ``None`` means unconfigured, not invalid."""
+
+    db_pool_size: int = Field(default=10, gt=0)
+    """Steady-state connection count kept open in the API's asyncpg pool."""
+
+    db_max_overflow: int = Field(default=10, ge=0)
+    """Additional burst connections permitted above ``db_pool_size``."""
+
+    db_pool_recycle_seconds: int = Field(default=1800, gt=0)
+    """Recycle pooled connections after this many seconds to avoid stale idle sockets."""
+
+    db_command_timeout_seconds: int = Field(default=30, gt=0)
+    """Per-statement asyncpg command timeout in seconds."""
 
     # ----------------------------------------------------------------
     # Anonymous sessions — spec §53, §54.
@@ -378,6 +390,20 @@ class Settings(BaseSettings):
     today; `apps/annotation/README.md` makes a second party annotating a new ADR,
     not a new environment variable, and this default is what a single-annotator
     deployment leaves alone.
+    """
+
+    internal_token: Annotated[
+        SecretStr | None,
+        BeforeValidator(lambda v: None if isinstance(v, str) and not v.strip() else v),
+    ] = Field(
+        default=None,
+        description="Optional shared secret required in X-Internal-Token on /internal/* routes",
+    )
+    """Defense-in-depth shared secret for ``/internal/*`` endpoints.
+
+    When ``None`` (local development), internal routes rely solely on ingress
+    isolation (ADR 0009). When set, every request to ``/internal/*`` must send
+    a matching ``X-Internal-Token`` header or receive a bare 404.
     """
 
     # ----------------------------------------------------------------

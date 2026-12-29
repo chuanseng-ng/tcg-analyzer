@@ -135,6 +135,7 @@ def normalize(
     geometry: CardGeometry,
     *,
     thresholds: NormalizationThresholds = DEFAULT_NORMALIZATION_THRESHOLDS,
+    decoded: MatLike | None = None,
 ) -> Uncertain[Normalized]:
     """Straighten one photographed card into the standardized artifact.
 
@@ -147,13 +148,19 @@ def normalize(
             cannot disagree about what the same quadrilateral means.
         thresholds: The output resolution and how much intermediate the warp
             keeps. Recorded by the caller alongside the artifact.
+        decoded: Optional pre-decoded BGR array to avoid redundant ``imdecode``
+            when chained with detection and the quality gate.
 
     Returns:
         A :class:`Normalized`, or
         :class:`~tcg_domain.confidence.InsufficientInformation` when the bytes
         do not decode or the artifact does not encode. Never raises for either.
     """
-    colour = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    colour = (
+        decoded
+        if decoded is not None
+        else cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    )
     if colour is None:
         return InsufficientInformation(_UNDECODABLE)
 

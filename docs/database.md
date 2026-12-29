@@ -1,7 +1,42 @@
 # The database
 
-PostgreSQL, reached through SQLAlchemy's asyncpg driver and migrated with
-Alembic.
+PostgreSQL 17, reached through SQLAlchemy Core's `asyncpg` driver and migrated
+with Alembic.
+
+**Quick jump**
+- [Operator CLI quick reference](#operator-cli-quick-reference)
+- [Training images](#training-images)
+- [Normalizing a training image](#normalizing-a-training-image)
+- [Detecting near-duplicate training images](#detecting-near-duplicate-training-images)
+- [Annotating a training image](#annotating-a-training-image)
+- [Recording a grading submission's outcome](#recording-a-grading-submissions-outcome)
+- [Publishing a dataset version](#publishing-a-dataset-version)
+- [Registering a model bundle](#registering-a-model-bundle)
+- [Reviewing a grade a user reported](#reviewing-a-grade-a-user-reported)
+- [Market ingestion runs](#market-ingestion-runs)
+- [Database test markers](#database-test-markers)
+
+## Operator CLI quick reference
+
+| Command | Purpose | Extra Required |
+| --- | --- | --- |
+| `uv run tcg-seed-catalog` | Load hand-authored card catalog fixtures | API (default) |
+| `uv run tcg-import-catalog` | Import full catalog snapshot from TCGdex (MIT) | API (default) |
+| `uv run tcg-seed-grading-rules` | Seed published PSA/TAG/BGS standard records | API (default) |
+| `uv run tcg-ingest-training-image` | Ingest one provenance-checked training photograph | API (default) |
+| `uv run tcg-ingest-training-batch` | Batch-ingest training photographs from a CSV manifest | API (default) |
+| `uv run tcg-normalize-training-images` | Detect & warp corpus originals into 804×1104 PNGs | `worker` (OpenCV) |
+| `uv run tcg-fingerprint-training-images` | Compute 0°/180° dHash fingerprints for near-dedupe | API (default) |
+| `uv run tcg-record-grading-outcome` | Record an official PSA/TAG/BGS slab return grade | API (default) |
+| `uv run tcg-publish-dataset-version` | Freeze a versioned train/val/test manifest | API (default) |
+| `uv run tcg-restore-dataset-version` | Rebuild `tcg_corpus` rows from a committed manifest | API (default) |
+| `uv run tcg-evaluate-condition` | Benchmark condition models against a manifest | `worker` (OpenCV) |
+| `uv run tcg-evaluate-grades` | Benchmark grade predictors against `grading_outcomes` | `worker` |
+| `uv run tcg-register-model-bundle` | Register/promote a versioned model bundle row | API (default) |
+| `uv run tcg-review-grade-feedback` | Manually review user-reported post-grading outcomes | API (default) |
+| `uv run tcg-record-exchange-rate` | Record an immutable FX rate for price normalization | API (default) |
+
+## Migrations and schema registry
 
 Every schema change arrives through a reviewed, versioned Alembic migration —
 never ad-hoc DDL. Start PostgreSQL, then migrate:
@@ -449,8 +484,8 @@ annotator is an opaque identifier under a grammar with no `@` in it, so spec
 §53's restraint is enforced rather than requested.
 
 The tool that writes these rows is `apps/annotation`, and it reaches them over
-`/internal/annotation` — three reads today, and the writes when the annotation
-controls land. That surface is **not** part of spec §64: it lives in this
+`/internal/annotation` (three read routes plus `POST .../annotations`). That
+surface is **not** part of spec §64: it lives in this
 application because §7 forbids an unnecessary microservice, and in the OpenAPI
 schema because that is the only way `apps/annotation` can learn a shape
 ([ADR 0001](adr/0001-language-boundaries-in-the-monorepo.md)). What keeps it
@@ -629,8 +664,8 @@ coverage gap look exactly like a bug:
 | `implausible_observed_at` | Naive, more than 30 days old, or more than five minutes in the future. |
 
 The bounds are named constants in `tcg_market_data.normalization` and are
-**uncalibrated**: nothing has been ingested to calibrate them against, and #54's
-first real runs are expected to revisit them.
+**uncalibrated**: nothing has been ingested to calibrate them against, and the
+first live provider runs (#52) are expected to revisit them.
 
 ## Market ingestion runs
 
@@ -652,7 +687,9 @@ while no run holds the claim:
 docker compose -f infrastructure/local/docker-compose.yml exec worker celery --app tcg_api.analysis.worker call tcg_api.market.ingest
 ```
 
-The alerts the counts drive are listed in `docs/observability.md`, section 4.
+The alerts the counts drive are listed in [`observability.md`](observability.md) (section 4).
+
+## Database test markers
 
 Tests that need a live database are marked `integration` and skip when
 `TCG_API_DATABASE_URL` is unset, so the default suite never needs Docker:

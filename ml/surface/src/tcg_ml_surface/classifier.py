@@ -60,6 +60,7 @@ from typing import Final
 
 import cv2
 import numpy as np
+from cv2.typing import MatLike
 from numpy.typing import NDArray
 from tcg_domain.analysis import ImageSide
 from tcg_domain.annotation import DefectSeverity, SurfaceLabel
@@ -127,6 +128,7 @@ def classify(
     side: ImageSide,
     card_frame: BoundingBox,
     thresholds: SurfaceThresholds = DEFAULT_SURFACE_THRESHOLDS,
+    decoded: MatLike | None = None,
 ) -> Uncertain[SurfaceAssessment]:
     """Classify one side's surface from its normalized artifact.
 
@@ -141,6 +143,8 @@ def classify(
             card really does reach the edges.
         thresholds: What counts as a stain or a scuff. Replace wholesale or
             not at all.
+        decoded: Optional pre-decoded BGR array so callers composing multiple
+            analyzers over one artifact avoid redundant ``cv2.imdecode`` calls.
 
     Returns:
         A `SurfaceAssessment` — findings for what was seen (a clean face is
@@ -148,16 +152,20 @@ def classify(
         this version refuses, each with its reason — or
         `InsufficientInformation` naming why the whole side was not judged.
     """
-    decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-    if decoded is None:
+    image = (
+        decoded
+        if decoded is not None
+        else cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    )
+    if image is None:
         return InsufficientInformation(_UNDECODABLE)
 
-    height, width = decoded.shape[:2]
+    height, width = image.shape[:2]
     left = round(card_frame.x * width)
     top = round(card_frame.y * height)
     crop_width = round(card_frame.width * width)
     crop_height = round(card_frame.height * height)
-    card = decoded[top : top + crop_height, left : left + crop_width]
+    card = image[top : top + crop_height, left : left + crop_width]
     # The gate reads the slice's actual shape, not the intended dimensions:
     # some face must remain once the border exclusion is cut from every side.
     if min(card.shape[:2]) < 2 * thresholds.border_exclusion_px + 1:

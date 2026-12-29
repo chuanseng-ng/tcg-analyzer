@@ -1,15 +1,60 @@
 # The HTTP API
 
-The service documents itself, so this file does not restate the request and
-response shapes. What follows is the part a schema cannot carry: what each
-endpoint refuses, and why it refuses it that way.
+The service documents its request and response schemas automatically at
+`/openapi.json` and `/docs`. This document captures what a schema cannot carry:
+the behavioral contract of each route, what it refuses, caching, rate limits,
+and why.
 
 Run it against a local database and object store:
-
 
 ```bash
 uv run uvicorn tcg_api.main:app --reload   # API on http://localhost:8000
 ```
+
+**Contents**
+- [Endpoint quick reference](#endpoint-quick-reference)
+- [Health and readiness](#health-and-readiness)
+- [Catalog, grading reference, and market data](#catalog-grading-reference-and-market-data)
+- [Analysis lifecycle](#analysis-lifecycle)
+- [Grade feedback](#grade-feedback)
+- [Training consent](#training-consent)
+- [Rate limiting](#rate-limiting)
+- [Which store failed](#which-store-failed)
+- [Why an analysis failed](#why-an-analysis-failed)
+- [Caching](#caching)
+- [Internal annotation surface](#internal-annotation-surface)
+- [Container image](#container-image)
+
+## Endpoint quick reference
+
+| Group | Method & Path | Auth / Scope | Rate-Limited | Cache-Control | Purpose |
+| --- | --- | --- | --- | --- | --- |
+| **Health** | `GET /health` | Public | No | — | Dependency-free liveness & `application_version` |
+| **Health** | `GET /readiness` | Public *(prefer internal)* | No | — | Live probe of PostgreSQL, RustFS, Redis |
+| **Catalog** | `GET /catalog/version` | Public | No | — | Current published card catalog version |
+| **Catalog** | `GET /cards/search` | Public | No | — | Filtered, totally-ordered card search |
+| **Catalog** | `GET /cards/{id}` | Public | No | — | Canonical card detail & external IDs |
+| **Reference** | `GET /grading-companies` | Public | No | `public, max-age=3600` | Supported companies, grade scales & rule versions |
+| **Market** | `GET /cards/{id}/market` | Public | No | `no-store` | Pre-ingested raw & graded prices with age/confidence |
+| **Analysis** | `POST /analyses` | Sets `tcg_session` cookie | **Yes** | — | Start an anonymous analysis session |
+| **Analysis** | `GET /analyses/{id}` | `tcg_session` cookie | No | — | Poll analysis state, images, reproducibility, failure |
+| **Analysis** | `POST /analyses/{id}/images` | `tcg_session` cookie | **Yes** | — | Upload raw front/back photograph (`?side=`) |
+| **Analysis** | `POST /analyses/{id}/run` | `tcg_session` cookie | **Yes** | — | Enqueue async CV/ML worker run (`queued`) |
+| **Analysis** | `POST /analyses/{id}/confirm-card` | `tcg_session` cookie | **Yes** | — | Confirm catalog card identity (`analyzing`) |
+| **Analysis** | `POST /analyses/{id}/economic-configuration` | `tcg_session` cookie | **Yes** | — | Submit SGD costs & compute economics (`completed`) |
+| **Analysis** | `GET /analyses/{id}/results` | `tcg_session` cookie | No | `no-store` | Full condition, distributions, market & recommendation |
+| **Feedback** | `POST /analyses/{id}/feedback` | `tcg_session` cookie | **Yes** | — | Mint one-time return code (180-day TTL) |
+| **Feedback** | `GET /feedback/{code}` | Bearer code | **Yes** | `private, no-store` | Read prediction snapshot by return code |
+| **Feedback** | `POST /feedback/{code}` | Bearer code | **Yes** | `private, no-store` | Submit actual issued grade once |
+| **Consent** | `GET /training-consent` | Public | No | `public, max-age=3600` | Versioned verbatim training consent text |
+| **Consent** | `POST /analyses/{id}/training-consent` | `tcg_session` cookie | **Yes** | `no-store` | Copy photos into corpus & mint withdrawal code |
+| **Consent** | `DELETE /training-consent/{code}` | Bearer code | **Yes** | `no-store` | Delete consented photos not yet in a dataset version |
+| **Internal** | `GET /internal/annotation/images` | Internal ingress | No | — | Work list of unannotated training images |
+| **Internal** | `GET /internal/annotation/images/{id}` | Internal ingress | No | — | Image metadata, sibling views & recorded annotations |
+| **Internal** | `GET /internal/annotation/images/{id}/bytes` | Internal ingress | No | `private, no-store` | Stream `original` or `normalized` bytes |
+| **Internal** | `POST /internal/annotation/images/{id}/annotations` | Internal ingress | No | — | Append centering or corner/edge/surface markers |
+
+## Health and readiness
 
 `GET /health` reports the service status and the application version. It is
 **dependency-free by design** and must stay that way: it answers whether the
@@ -28,6 +73,8 @@ accepted from the client, and every log line the request wrote carries the same
 id. Quote it when reporting a failure: it is the join key between what the
 browser saw and what the service logged, and it names nothing about the request
 itself.
+
+## Catalog, grading reference, and market data
 
 `GET /catalog/version` reports which card catalog the deployment is serving,
 `GET /cards/search` finds cards in it, and
@@ -79,13 +126,16 @@ snapshot does not hold is `null` rather than absent, never filled in from anothe
 company and never interpolated: TAG carries no prices at all in V1, and the
 response says so eighteen times rather than borrowing PSA's. A price of `0.00` is
 a real observation about a card nobody will pay for and is emphatically not the
-same thing. Nothing has been ingested yet, so today every deployment answers 503
-`market_data_unavailable`; that is also the answer for a `?snapshot_id=` naming a
-snapshot that was never generated, at 404, since the request was well formed and
-the deployment simply holds no such cut. There is **no price history and no
-endpoint that lists snapshots**, deliberately — see
+same thing. Nothing has been ingested yet (waiting on a configured `QuoteSource`,
+#52), so today every deployment answers 503 `market_data_unavailable`; that is
+also the answer for a `?snapshot_id=` naming a snapshot that was never
+generated, at 404, since the request was well formed and the deployment simply
+holds no such cut. There is **no price history and no endpoint that lists
+snapshots**, deliberately — see
 [ADR 0006](adr/0006-the-v1-market-data-provider.md), whose redistribution test is
 functional rather than formal.
+
+## Analysis lifecycle
 
 `POST /analyses` starts an analysis. There is no login and no registration:
 V1 identifies a user by an anonymous session token only (spec §53), returned in
@@ -227,8 +277,8 @@ from `POST /analyses`; `application_version`, `model_bundle_version`,
 `card_database_version`, `grading_rules_version` and `market_snapshot_id` at
 the worker's claim; `economic_configuration_id` from the configuration route;
 and the input image hashes from each upload. `market_snapshot_id` is null until
-market ingestion first generates a snapshot (#54) — the record says null rather
-than inventing a cut.
+a configured `QuoteSource` ingests prices (#52) and generates a snapshot — the
+record says null rather than inventing a cut.
 
 **`companies` and `recommendation` fill in from what the worker stored** (#228).
 Once an analysis has an economic configuration and the worker has recorded its
@@ -281,6 +331,8 @@ declared confidence of 0.35 sits below the provisional `minimum_grade_confidence
 of 0.50, and the response says so with the value and the threshold rather than
 forcing a verdict.
 
+## Grade feedback
+
 `POST /analyses/{id}/feedback` mints spec §68's return code over what this
 analysis predicted. The analysis and its predictions are deleted with the
 session at seven days and a grading company takes weeks, so the row this
@@ -313,6 +365,8 @@ test whether a code exists. A designation with no grade is a whole answer: PSA
 issues `authentic` in place of one. Nothing here retrains anything: §68 puts a
 validation step in between, and that step is an operator running
 `tcg-review-grade-feedback` by hand.
+
+## Training consent
 
 `GET /training-consent` serves the words a user is asked before a photograph is
 kept for training, and the version they are recorded under. **Render them
@@ -353,6 +407,8 @@ text says so before anybody agrees to it; those are counted in `kept`.
 **Unknown, mistyped and already-withdrawn are one bare 404**, and there is
 deliberately **no read route for a code**: one would let somebody holding a
 guess find out whether it was real without spending it.
+
+## Rate limiting
 
 The ten limited endpoints — `POST /analyses`, `POST /analyses/{id}/images`,
 `POST /analyses/{id}/confirm-card`, `POST /analyses/{id}/run`,
@@ -434,6 +490,8 @@ from the exception's *type* where the worker gives up, never its message
 | `analysis_failed` | `timed_out` | the run passed its soft time limit (60 s) and was stopped — never retried, because a run that exhausted a minute will exhaust the next one |
 | `analysis_failed` | `stalled` | the hourly stall sweep found the analysis still `uploaded` 15 min after its last photograph arrived — the residue of a hard time limit, which kills the worker's child and leaves no exception to record |
 
+## Caching
+
 Caching follows from what a body claims rather than from how expensive it was to
 build. `GET /grading-companies` is `public, max-age=3600` — slow-moving reference
 data. `GET /cards/{id}/market` and `GET /analyses/{id}/results` are `no-store`,
@@ -448,6 +506,8 @@ back a code and the other names what somebody consented to. `GET
 what makes that safe — different words are a different version, so a cached body
 cannot misrepresent what a later row says its grantor agreed to. Everything else
 sends no cache header at all.
+
+## Internal annotation surface
 
 `/internal/annotation` is **not part of spec §64**. §64's endpoints are the
 consumer product; this is the internal surface `apps/annotation` reads — a work
@@ -536,6 +596,8 @@ An unknown image is a bare 404 outside the §66 envelope, on
 the taxonomy stays closed at eight. A row naming bytes the store does not hold is
 a 500 `internal_error` with `details.reason` of `stored_object_missing`, not a
 503: two stores disagreeing will not come right on a retry.
+
+## Container image
 
 The image is built from the repository root, because `services/api` is a member
 of the uv workspace and cannot be resolved without it:

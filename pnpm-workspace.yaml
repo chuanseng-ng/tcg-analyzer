@@ -24,3 +24,13 @@ overrides:
   # nothing ships it. 4.3.2 is already in this tree via `@eslint/eslintrc`, so
   # this dedupes rather than adding anything.
   js-yaml: "^4.3.2"
+  # Security-fix lifts for transitive pins carrying HIGH/CRITICAL advisories
+  # fixed upstream (CVE-2026-93749, CVE-2026-140097, CVE-2026-133245,
+  # CVE-2026-137199, CVE-2026-102276, CVE-2026-102278).
+  source-map-js: "^1.2.2"
+  vite: "^8.3.7"
+  parse5: "^8.1.1"
+  cross-spawn: "^7.1.0"
+  "brace-expansion@<1.1.19": "^1.1.19"
+  "brace-expansion@>=2.0.0 <2.1.5": "^2.1.5"
+  "brace-expansion@>=5.0.0 <5.0.10": "^5.0.10"

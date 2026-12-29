@@ -45,6 +45,8 @@ EXPECTED_SERVICES = frozenset(
         "migrate",
         "api",
         "worker",
+        "beat",
+        "market-ingest",
         "web",
         "annotation",
         "catalog-import",
@@ -53,16 +55,16 @@ EXPECTED_SERVICES = frozenset(
 )
 
 #: Started only when asked for. Annotation is a browser client of `/internal`,
-#: which nothing outside this host can reach (ADR 0009); the catalog import is
-#: an operator command that needs the one route out the application lacks.
-OPT_IN = ("annotation", "catalog-import")
+#: which nothing outside this host can reach (ADR 0009); catalog-import and
+#: market-ingest are the only services that need outbound internet access.
+OPT_IN = ("annotation", "catalog-import", "market-ingest")
 
 #: Run to completion by `up`, and waited for because something depends on each.
 ONE_SHOTS = ("certs", "storage-init", "migrate")
 
 #: Exactly the networks each service joins. `backend` and `edge` are internal;
-#: only `public` reaches outside, and only the proxy and the operator's catalog
-#: import are on it. `certs` is absent because it has no network at all.
+#: only `public` reaches outside, and only the proxy, catalog-import, and the
+#: opt-in market-ingest worker are on it. `certs` has no network at all.
 EXPECTED_NETWORKS = {
     "postgres": {"backend"},
     "storage": {"backend"},
@@ -70,6 +72,8 @@ EXPECTED_NETWORKS = {
     "redis": {"backend"},
     "migrate": {"backend"},
     "worker": {"backend"},
+    "beat": {"backend"},
+    "market-ingest": {"backend", "public"},
     "annotation": {"backend"},
     "api": {"backend", "edge"},
     "web": {"edge"},
@@ -285,9 +289,15 @@ def test_the_worker_root_filesystem_is_read_only(services: dict[str, Any]) -> No
 
 
 def test_beat_keeps_its_schedule_on_the_tmpfs(services: dict[str, Any]) -> None:
-    command = services["worker"]["command"]
+    beat = services["beat"]
+    command = beat["command"]
 
+    assert beat["read_only"] is True
+    assert CONTAINER_TMP in beat["tmpfs"]
+    assert beat["cap_drop"] == ["ALL"]
     assert command[command.index("--schedule") + 1].startswith(f"{CONTAINER_TMP}/")
+    assert beat.get("scale", 1) == 1
+    assert beat.get("deploy", {}).get("replicas", 1) == 1
 
 
 def test_the_worker_is_bounded(services: dict[str, Any]) -> None:
@@ -296,12 +306,28 @@ def test_the_worker_is_bounded(services: dict[str, Any]) -> None:
     assert worker["mem_limit"]
     assert worker["pids_limit"] > 0
     assert worker["cap_drop"] == ["ALL"]
+    assert "--beat" not in worker["command"]
+    assert worker["command"][worker["command"].index("--queues") + 1] == "analysis,maintenance"
 
 
-def test_there_is_one_worker(services: dict[str, Any]) -> None:
-    """Beat is embedded, so a second replica is a second scheduler."""
-    assert services["worker"].get("scale", 1) == 1
-    assert services["worker"].get("deploy", {}).get("replicas", 1) == 1
+def test_market_ingest_runs_isolated_from_ml_worker(services: dict[str, Any]) -> None:
+    ingest = services["market-ingest"]
+
+    assert ingest["image"] == services["api"]["image"]
+    assert ingest["read_only"] is True
+    assert CONTAINER_TMP in ingest["tmpfs"]
+    assert ingest["cap_drop"] == ["ALL"]
+    assert ingest["command"][ingest["command"].index("--queues") + 1] == "ingestion"
+
+
+def test_the_api_is_read_only_and_bounded(services: dict[str, Any]) -> None:
+    api = services["api"]
+
+    assert api["read_only"] is True
+    assert CONTAINER_TMP in api["tmpfs"]
+    assert api["mem_limit"]
+    assert api["pids_limit"] > 0
+    assert api["cap_drop"] == ["ALL"]
 
 
 def test_the_proxy_keeps_one_capability(services: dict[str, Any]) -> None:
@@ -489,3 +515,16 @@ def test_the_proxy_overwrites_x_forwarded_for() -> None:
 
 def test_everything_else_is_the_web_application() -> None:
     assert "reverse_proxy web:3000" in CADDYFILE.read_text("utf-8")
+
+
+def test_the_proxy_sets_baseline_security_headers() -> None:
+    text = CADDYFILE.read_text("utf-8")
+
+    for header in (
+        "Strict-Transport-Security",
+        "X-Content-Type-Options",
+        "X-Frame-Options",
+        "Referrer-Policy",
+        "Permissions-Policy",
+    ):
+        assert header in text, f"Caddyfile must set {header}"

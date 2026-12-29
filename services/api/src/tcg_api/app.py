@@ -33,6 +33,7 @@ from tcg_api.routers import (
     grading,
     health,
     market,
+    metrics,
     readiness,
 )
 from tcg_api.version import application_version
@@ -153,6 +154,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # this schema because ADR 0001 makes it the only way `apps/annotation` can
     # learn a shape. What keeps it internal is the prefix an ingress matches.
     app.include_router(annotation.router, responses=ERROR_RESPONSES)
+    app.include_router(metrics.router)
 
     structlog.get_logger(__name__).info(
         "api.startup",

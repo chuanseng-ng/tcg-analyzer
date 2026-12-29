@@ -18,6 +18,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from tcg_api.config import Settings
+from tcg_api.metrics import get_metrics_registry
 
 __all__ = ["RequestLogMiddleware", "configure_logging"]
 
@@ -63,9 +64,13 @@ def configure_logging(settings: Settings) -> None:
         else structlog.dev.ConsoleRenderer()
     )
     formatter = structlog.stdlib.ProcessorFormatter(
-        # Records emitted by stdlib loggers (uvicorn, third parties) have not
-        # been through the structlog processors, so they are applied here.
-        foreign_pre_chain=shared_processors,
+        # Records emitted by stdlib loggers (uvicorn, CLI/dataset modules, third
+        # parties) have not been through the structlog processors, so they are
+        # applied here — including `ExtraAdder` so `extra={...}` dicts survive.
+        foreign_pre_chain=[
+            structlog.stdlib.ExtraAdder(),
+            *shared_processors,
+        ],
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             renderer,
@@ -136,12 +141,20 @@ class RequestLogMiddleware:
             await self.app(scope, receive, _send)
         finally:
             # Set by FastAPI's router on a match; absent on a 404 or a preflight.
+            elapsed = time.perf_counter() - started
             route = scope.get("route")
+            route_path = None if route is None else route.path
+            get_metrics_registry().observe_http_request(
+                method=scope["method"],
+                route=route_path,
+                status=status,
+                duration_seconds=elapsed,
+            )
             logger.info(
                 "api.request_completed",
                 method=scope["method"],
-                route=None if route is None else route.path,
+                route=route_path,
                 status=status,
-                duration_ms=round((time.perf_counter() - started) * 1000, 1),
+                duration_ms=round(elapsed * 1000, 1),
             )
             structlog.contextvars.clear_contextvars()

@@ -343,6 +343,11 @@ def test_two_indexes_serve_all_three_lookups() -> None:
             "observed_at",
         ],
         "ix_market_observations_observed_at": ["observed_at"],
+        "ix_market_observations_provider_card_created_at": [
+            "provider_id",
+            "card_id",
+            "created_at",
+        ],
     }
 
 
@@ -436,7 +441,11 @@ def test_two_snapshots_may_share_a_day() -> None:
         for constraint in market_snapshots.constraints
         if isinstance(constraint, sa.UniqueConstraint)
     ]
-    assert not market_snapshots.indexes
+    assert {
+        index.name: [column.name for column in index.columns] for index in market_snapshots.indexes
+    } == {
+        "ix_market_snapshots_provider_generated_at": ["provider_id", "generated_at"],
+    }
 
 
 def test_an_analysis_points_at_a_snapshot_it_cannot_lose() -> None:

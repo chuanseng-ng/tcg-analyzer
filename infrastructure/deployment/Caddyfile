@@ -9,6 +9,15 @@
 # `localhost` (what CI runs) gets one from Caddy's internal authority.
 
 {$TCG_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(self), geolocation=(), microphone=()"
+		-Server
+	}
+
 	handle_path /api/* {
 		# An allow-list, not a deny-list: a route added to the API is not
 		# public here until it is added on purpose, and

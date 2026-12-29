@@ -72,6 +72,7 @@ from tcg_api.datasets.annotation import (
     record_annotations,
 )
 from tcg_api.errors import ApiError, ErrorCode, ErrorResponse
+from tcg_api.internal_auth import require_internal_token
 from tcg_api.storage import get_object_storage
 
 __all__ = [
@@ -93,7 +94,11 @@ __all__ = [
 #: `routers/analyses.py` and `routers/economics.py` log values the same way.
 logger = structlog.get_logger(__name__)
 
-router = APIRouter(prefix="/internal/annotation", tags=["internal: annotation"])
+router = APIRouter(
+    prefix="/internal/annotation",
+    tags=["internal: annotation"],
+    dependencies=[Depends(require_internal_token)],
+)
 
 #: Repeated at the head of every route description. A reader arriving at
 #: `/docs` from anywhere should not have to work out which of these is §64's.

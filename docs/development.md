@@ -4,6 +4,14 @@ The host-based workflows. They are the faster loop for a focused change, and
 they are what CI runs — the Compose stack in the
 [README](../README.md#run-the-whole-thing) is the one-command alternative.
 
+**Contents**
+- [The web application](#the-web-application)
+- [The annotation tool](#the-annotation-tool)
+- [Docker images](#docker-images)
+- [Object storage](#object-storage)
+- [Background jobs](#background-jobs)
+- [Logs](#logs)
+
 Start only what a workflow needs:
 
 ```bash
@@ -183,12 +191,14 @@ an acknowledgement rather than a state, and no analysis ever holds it.
 
 The same `up` starts Redis and the worker. The worker runs the same application
 with a different command, from an image of its own — the API's plus the `worker`
-extra, which brings the image-quality gate, the card detector and perspective
-normalization, and with them OpenCV:
+extra (13 packages: `pillow-heif` and all 12 active `tcg-ml-*` packages,
+bringing in OpenCV):
 
 ```bash
 docker compose -f infrastructure/local/docker-compose.yml logs -f worker
 ```
+
+### Worker invariants
 
 Five properties are load-bearing rather than incidental, and each has a test:
 
@@ -214,35 +224,24 @@ Five properties are load-bearing rather than incidental, and each has a test:
   nobody re-drives could be re-driven is not a trade this project makes (spec
   §54).
 
-The worker also runs **Celery beat embedded**, which is what schedules spec §54's
-retention sweep: hourly, `tcg_api.analysis.retention` deletes everything
-belonging to a session that has expired — the stored objects first and the rows
-second, so an interrupted sweep leaves a row naming an object that is gone rather
-than an object nothing names. The schedule lives in the application rather than
-in Compose, so `--beat` only decides which process runs it. Run one on demand:
+### Scheduled Celery beat tasks
+
+The worker runs **Celery beat embedded** with five periodic tasks (all defined
+in `services/api/src/tcg_api/analysis/jobs.py`):
+
+| Task | Cadence | Purpose |
+| --- | --- | --- |
+| `tcg_api.analysis.purge_expired` | Hourly | Deletes expired sessions' S3 objects first, then cascades DB rows ([`retention.md`](retention.md)) |
+| `tcg_api.analysis.sweep_stalled` | Hourly | Marks analyses still `uploaded` >15 min after last photo as `failed` / `stalled` ([`analysis-pipeline.md`](analysis-pipeline.md#bounding-a-run)) |
+| `tcg_api.analysis.sweep_orphans` | Hourly | Deletes unreferenced S3 objects under expired day prefixes |
+| `tcg_api.feedback.sweep_expired` | Hourly | Deletes `grade_feedback` rows past their 180-day TTL |
+| `tcg_api.market.ingest` | Daily (18:00 UTC) | Ingests market quotes & cuts an immutable snapshot (records `skipped` until `#52` configures a live `QuoteSource`) |
+
+Run the analysis sweeps on demand:
 
 ```bash
 celery --app tcg_api.analysis.worker call tcg_api.analysis.purge_expired
-```
-
-[`retention.md`](retention.md) is the policy, and it records the gaps
-that remain open as gaps rather than pretending they are closed.
-
-Beat runs a second hourly task, the **stall sweep**: a run killed by its hard
-time limit acks its message and rolls back, leaving an analysis at `uploaded`
-with no exception anywhere to record, and this is what fails it. See
-[`analysis-pipeline.md`](analysis-pipeline.md#bounding-a-run).
-
-```bash
 celery --app tcg_api.analysis.worker call tcg_api.analysis.sweep_stalled
-```
-
-And a third, the **orphan sweep**: the retention sweep works from rows, so an
-object whose row was never committed is invisible to it. This one works from
-the day prefix in the key instead, deleting every object under an expired day
-that no `images` row names.
-
-```bash
 celery --app tcg_api.analysis.worker call tcg_api.analysis.sweep_orphans
 ```
 
@@ -255,6 +254,8 @@ opts in with `TCG_API_LOG_FORMAT=console` — in the root `.env` for a host-run
 process, and in the `.env` beside `infrastructure/local/docker-compose.yml` for
 the stack, which is the only file Compose reads. Nothing forces `console` any
 more; JSON is what an operator gets from `docker compose logs`.
+
+### Correlation IDs
 
 Every line carries `event`, `level`, `logger` and an ISO `timestamp`. Two ids
 join lines into stories, bound once and merged into every line by structlog's
@@ -273,6 +274,8 @@ contextvars:
   `failed`, and `total_ms` for the whole task). A run that dies is
   `analysis.dead_lettered`, joinable by `analysis_id` since #266.
 
+### Telemetry signals (spec §67)
+
 What spec §67 asks the product to track, and where each is read from:
 
 | Signal | Event | Field |
@@ -280,7 +283,7 @@ What spec §67 asks the product to track, and where each is read from:
 | analysis latency | `analysis.step_completed` | the sum of `duration_ms` over a run's steps (claim → `awaiting_confirmation`) |
 | image-processing latency | `image.assessed` | `duration_ms`, beside `cached` |
 | ML inference latency | `analysis.step_completed` | `duration_ms` where `step` is `condition` or `grading` |
-| market-data latency | `market.prices_ingested` | **reserved** — unmeasurable until #54 ingests anything |
+| market-data latency | `market.prices_ingested` | scheduled via `#54`; emits `market.ingestion_skipped` until `#52` configures a live `QuoteSource` |
 | failure rates | `analysis.job_finished`, `analysis.dead_lettered` | `outcome`, `reason` |
 | provider errors | `api.error`; `analysis.job_retrying`, `analysis.dead_lettered` | `code` = `provider_error`, per `route` through the request id; `error` (the exception's type, never its message) |
 | model confidence | `analysis.grades_predicted`, `economics.results_computed` | `model_confidence`, `distribution_confidence` — per company; the model's certainty, never a probability of a grade |
@@ -288,6 +291,8 @@ What spec §67 asks the product to track, and where each is read from:
 
 The budgets those numbers are held to, and the first measurement of each, are
 [`observability.md`](observability.md)'s, not this one's.
+
+### Querying a single analysis in logs
 
 One analysis, end to end, off the shipped stack — the first command's output
 piped into the second, which keeps the id's lines and reduces each to what

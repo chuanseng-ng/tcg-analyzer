@@ -302,7 +302,7 @@ services:
       - --schedule
       - /tmp/celerybeat-schedule
       - --queues
-      - analysis
+      - analysis,maintenance,ingestion
       - --concurrency
       - "2"
       - --loglevel

@@ -1,0 +1,167 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 490" width="1160" height="490" role="img" aria-labelledby="pipe-title pipe-desc">
+  <title id="pipe-title">TCG Grading Advisor — Two-Half Architecture and End-to-End Pipeline</title>
+  <desc id="pipe-desc">Infographic showing how AI physical assessment produces per-company grade probability distributions independently from the economic engine that combines market snapshots and costs to produce a grading recommendation.</desc>
+  <defs>
+    <linearGradient id="canvas-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="half1-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#172554" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#0F172A" stop-opacity="0.7"/>
+    </linearGradient>
+    <linearGradient id="half2-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#064E3B" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#0F172A" stop-opacity="0.7"/>
+    </linearGradient>
+    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#38BDF8"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#34D399"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#FBBF24"/>
+    </marker>
+  </defs>
+
+  <style>
+    .font { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 1.4px; }
+    .h1 { font-size: 19px; font-weight: 700; fill: #F8FAFC; }
+    .subtitle { font-size: 12.5px; fill: #94A3B8; }
+    .card-title { font-size: 13.5px; font-weight: 700; fill: #F8FAFC; }
+    .card-sub { font-size: 11.5px; fill: #CBD5E1; }
+    .card-muted { font-size: 10.5px; fill: #94A3B8; }
+    .pill { font-size: 10.5px; font-weight: 700; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10.5px; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="2" y="2" width="1156" height="486" rx="18" fill="url(#canvas-bg)" stroke="#1E293B" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="28" y="34" class="font eyebrow" fill="#38BDF8">THE MASTER ARCHITECTURAL RULE</text>
+  <text x="28" y="57" class="font h1" font-size="17">Two Independent Halves: Physical Prediction vs. Economic Decision</text>
+  <rect x="760" y="24" width="376" height="34" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+  <text x="948" y="45" text-anchor="middle" class="font card-sub">Neither half imports or depends on the other's internals</text>
+
+  <!-- LEFT ZONE: HALF 1 — AI PHYSICAL ASSESSMENT -->
+  <rect x="24" y="76" width="588" height="334" rx="14" fill="url(#half1-bg)" stroke="#1D4ED8" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="42" y="100" class="font eyebrow" fill="#38BDF8">HALF 1 · AI PHYSICAL ASSESSMENT (ISOLATED ZERO-EGRESS WORKER)</text>
+
+  <!-- Row 1 of Half 1: Step 1 -> Step 2 -->
+  <!-- Box 1: Upload & Sanitize -->
+  <rect x="40" y="114" width="262" height="106" rx="10" fill="#0F172A" stroke="#334155" stroke-width="1.2"/>
+  <rect x="52" y="125" width="24" height="20" rx="5" fill="#1E3A8A"/>
+  <text x="64" y="139" text-anchor="middle" class="font pill" fill="#93C5FD">01</text>
+  <text x="84" y="140" class="font card-title">Untrusted Upload &amp; Strip</text>
+  <text x="52" y="162" class="font card-sub">• Front &amp; back mobile/desktop photos</text>
+  <text x="52" y="180" class="font card-sub">• Magic-byte sniff &amp; pixel-bomb guard</text>
+  <text x="52" y="198" class="font card-sub">• Lossless EXIF strip + SHA-256 digest</text>
+
+  <!-- Arrow 01 -> 02 -->
+  <line x1="304" y1="167" x2="330" y2="167" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+
+  <!-- Box 2: Gate, Detect & Normalize -->
+  <rect x="334" y="114" width="262" height="106" rx="10" fill="#0F172A" stroke="#334155" stroke-width="1.2"/>
+  <rect x="346" y="125" width="24" height="20" rx="5" fill="#1E3A8A"/>
+  <text x="358" y="139" text-anchor="middle" class="font pill" fill="#93C5FD">02</text>
+  <text x="378" y="140" class="font card-title">Detect, Gate &amp; Normalize</text>
+  <text x="346" y="162" class="font card-sub">• Quad boundary detection (clockwise)</text>
+  <text x="346" y="180" class="font card-sub">• 11-check Image Quality Gate</text>
+  <text x="346" y="198" class="font card-sub">• 804×1104 PNG (12 px/mm, raw)</text>
+
+  <!-- Arrow 02 -> 03 -->
+  <path d="M 465 220 L 465 238 L 171 238 L 171 254" fill="none" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+
+  <!-- Row 2 of Half 1: Step 3 -> Step 4 -->
+  <!-- Box 3: Neutral Condition -->
+  <rect x="40" y="258" width="262" height="108" rx="10" fill="#0F172A" stroke="#334155" stroke-width="1.2"/>
+  <rect x="52" y="269" width="24" height="20" rx="5" fill="#312E81"/>
+  <text x="64" y="283" text-anchor="middle" class="font pill" fill="#C7D2FE">03</text>
+  <text x="84" y="284" class="font card-title">Neutral Condition Model</text>
+  <text x="52" y="306" class="font card-sub">• Centering ratios (L/R &amp; T/B)</text>
+  <text x="52" y="324" class="font card-sub">• Corners · Edges · Surface findings</text>
+  <text x="52" y="342" class="font card-sub">• Explicit Uncertainty / Refusal types</text>
+
+  <!-- Arrow 03 -> 04 -->
+  <line x1="304" y1="312" x2="330" y2="312" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+
+  <!-- Box 4: Independent Company Predictors -->
+  <rect x="334" y="258" width="262" height="108" rx="10" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.7" stroke-width="1.4"/>
+  <rect x="346" y="269" width="24" height="20" rx="5" fill="#312E81"/>
+  <text x="358" y="283" text-anchor="middle" class="font pill" fill="#C7D2FE">04</text>
+  <text x="378" y="284" class="font card-title">Per-Company Predictors</text>
+
+  <!-- PSA / TAG / BGS Mini Badges -->
+  <rect x="346" y="298" width="74" height="28" rx="6" fill="#1E293B" stroke="#38BDF8" stroke-width="1"/>
+  <text x="383" y="316" text-anchor="middle" class="font pill" fill="#E0F2FE">PSA (18)</text>
+
+  <rect x="428" y="298" width="74" height="28" rx="6" fill="#1E293B" stroke="#818CF8" stroke-width="1"/>
+  <text x="465" y="316" text-anchor="middle" class="font pill" fill="#E0E7FF">TAG (18)</text>
+
+  <rect x="510" y="298" width="74" height="28" rx="6" fill="#1E293B" stroke="#F59E0B" stroke-width="1"/>
+  <text x="547" y="316" text-anchor="middle" class="font pill" fill="#FEF3C7">BGS (19)</text>
+
+  <text x="346" y="346" class="font card-muted">Outputs full GradeDistribution · Σ P(g) = 1</text>
+
+  <!-- Left Zone Footer Pill -->
+  <rect x="40" y="376" width="556" height="24" rx="6" fill="#0F172A" fill-opacity="0.85" stroke="#1E3A8A" stroke-width="1"/>
+  <text x="318" y="392" text-anchor="middle" class="font card-muted">User confirms card identity via catalog before economics run — never guessed silently</text>
+
+  <!-- ARCHITECTURAL BOUNDARY WALL -->
+  <line x1="650" y1="78" x2="650" y2="408" stroke="#F59E0B" stroke-width="2" stroke-dasharray="6 5"/>
+  <rect x="618" y="182" width="64" height="58" rx="8" fill="#1E293B" stroke="#F59E0B" stroke-width="1.5"/>
+  <text x="650" y="202" text-anchor="middle" class="font pill" fill="#FBBF24">DOMAIN</text>
+  <text x="650" y="216" text-anchor="middle" class="font pill" fill="#FBBF24">BRIDGE</text>
+  <text x="650" y="230" text-anchor="middle" class="mono" fill="#FDE68A">P(g)</text>
+
+  <!-- Crossing Arrow from Box 4 across Boundary to Economic Engine -->
+  <path d="M 596 312 L 700 312" fill="none" stroke="#FBBF24" stroke-width="2.4" marker-end="url(#arrow-amber)"/>
+
+  <!-- RIGHT ZONE: HALF 2 — ECONOMIC ENGINE -->
+  <rect x="688" y="76" width="448" height="334" rx="14" fill="url(#half2-bg)" stroke="#10B981" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="706" y="100" class="font eyebrow" fill="#34D399">HALF 2 · ECONOMIC ENGINE (PURE STDLIB + DOMAIN)</text>
+
+  <!-- Input A: Market Snapshot -->
+  <rect x="706" y="114" width="200" height="94" rx="10" fill="#0F172A" stroke="#334155" stroke-width="1.2"/>
+  <text x="720" y="136" class="font card-title">Market Snapshot</text>
+  <text x="720" y="156" class="font card-sub">• Pre-ingested prices</text>
+  <text x="720" y="174" class="font card-sub">• Append-only cut</text>
+  <text x="720" y="192" class="font card-muted">Zero live provider calls</text>
+
+  <!-- Input B: Cost Configuration -->
+  <rect x="918" y="114" width="200" height="94" rx="10" fill="#0F172A" stroke="#334155" stroke-width="1.2"/>
+  <text x="932" y="136" class="font card-title">User Costs (SGD)</text>
+  <text x="932" y="156" class="font card-sub">• Grading &amp; shipping</text>
+  <text x="932" y="174" class="font card-sub">• Insurance, misc, fees</text>
+  <text x="932" y="192" class="font card-muted">Optional acquisition cost</text>
+
+  <!-- Arrows from Inputs into Economic Engine -->
+  <line x1="806" y1="208" x2="806" y2="232" stroke="#34D399" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+  <line x1="1018" y1="208" x2="1018" y2="232" stroke="#34D399" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+
+  <!-- Box 5: Pure Economic Engine -->
+  <rect x="706" y="236" width="412" height="84" rx="10" fill="#0F172A" stroke="#10B981" stroke-width="1.4"/>
+  <rect x="718" y="247" width="24" height="20" rx="5" fill="#065F46"/>
+  <text x="730" y="261" text-anchor="middle" class="font pill" fill="#A7F3D0">05</text>
+  <text x="750" y="262" class="font card-title">Expected Value &amp; Dual-Basis ROI</text>
+  <text x="720" y="284" class="font card-sub">• E[Graded Value] = Σ P(g) · Price(company, g)</text>
+  <text x="720" y="302" class="font card-sub">• Separate Incremental &amp; Investment ROI (ADR 0007)</text>
+
+  <!-- Arrow 05 -> 06 -->
+  <line x1="912" y1="320" x2="912" y2="338" stroke="#34D399" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+
+  <!-- Box 6: Recommendation -->
+  <rect x="706" y="342" width="412" height="58" rx="10" fill="#064E3B" stroke="#34D399" stroke-width="1.5"/>
+  <rect x="718" y="361" width="24" height="20" rx="5" fill="#047857"/>
+  <text x="730" y="375" text-anchor="middle" class="font pill" fill="#ECFDF5">06</text>
+  <text x="750" y="367" class="font card-title">Actionable Recommendation</text>
+  <text x="750" y="386" class="font card-sub" font-size="11">Ranked companies · Net profit · or insufficient_information</text>
+
+  <!-- Bottom Reproducibility Bar -->
+  <rect x="24" y="424" width="1112" height="46" rx="10" fill="#0F172A" stroke="#334155" stroke-width="1.2"/>
+  <text x="42" y="444" class="font eyebrow" fill="#94A3B8">IMMUTABLE REPRODUCIBILITY RECORD (WRITE-ONCE POSTGRESQL TRIGGER)</text>
+  <text x="42" y="461" class="mono" fill="#CBD5E1">analysis_id · application_version · card_database_version · image_sha256 · model_bundle_version · grading_rules_version · market_snapshot_id · economic_configuration_id</text>
+</svg>

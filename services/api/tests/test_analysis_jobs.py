@@ -226,7 +226,7 @@ def test_the_stall_sweep_is_scheduled_beside_retention(configured: Any) -> None:
     entry = configured.conf.beat_schedule["sweep-stalled-analyses"]
 
     assert entry["task"] == jobs.SWEEP_STALLED
-    assert entry["options"]["queue"] == jobs.QUEUE
+    assert entry["options"]["queue"] == jobs.MAINTENANCE_QUEUE
     assert entry["schedule"] == configured.conf.beat_schedule["purge-expired-sessions"]["schedule"]
 
 
@@ -240,7 +240,7 @@ def test_the_orphan_sweep_is_scheduled_beside_retention(configured: Any) -> None
     entry = configured.conf.beat_schedule["sweep-orphan-objects"]
 
     assert entry["task"] == jobs.SWEEP_ORPHANS
-    assert entry["options"]["queue"] == jobs.QUEUE
+    assert entry["options"]["queue"] == jobs.MAINTENANCE_QUEUE
     assert entry["schedule"] == configured.conf.beat_schedule["purge-expired-sessions"]["schedule"]
 
 
@@ -254,7 +254,7 @@ def test_the_feedback_sweep_is_scheduled_beside_retention(configured: Any) -> No
     entry = configured.conf.beat_schedule["sweep-expired-grade-feedback"]
 
     assert entry["task"] == jobs.SWEEP_FEEDBACK
-    assert entry["options"]["queue"] == jobs.QUEUE
+    assert entry["options"]["queue"] == jobs.MAINTENANCE_QUEUE
     assert entry["schedule"] == configured.conf.beat_schedule["purge-expired-sessions"]["schedule"]
 
 
@@ -286,7 +286,7 @@ def test_market_ingestion_runs_once_a_day(configured: Any) -> None:
     entry = configured.conf.beat_schedule["ingest-market-prices"]
 
     assert entry["task"] == jobs.INGEST_MARKET
-    assert entry["options"]["queue"] == jobs.QUEUE
+    assert entry["options"]["queue"] == jobs.INGESTION_QUEUE
     assert entry["schedule"].hour == {18}
     assert entry["schedule"].minute == {0}
     assert entry["schedule"].day_of_week == set(range(7))
@@ -328,7 +328,7 @@ def test_the_retention_sweep_is_scheduled(configured: Any) -> None:
     entry = configured.conf.beat_schedule["purge-expired-sessions"]
 
     assert entry["task"] == jobs.PURGE_EXPIRED
-    assert entry["options"]["queue"] == jobs.QUEUE
+    assert entry["options"]["queue"] == jobs.MAINTENANCE_QUEUE
     assert 0 < entry["schedule"] <= 24 * 60 * 60
 
 
@@ -755,7 +755,7 @@ def _run_with_gate(
     monkeypatch.setitem(sys.modules, "tcg_api.analysis.condition", stage)
     monkeypatch.setitem(sys.modules, "tcg_api.analysis.grading", predictors)
     monkeypatch.setattr(jobs, "rules_in_force", rules_in_force)
-    monkeypatch.setattr(jobs, "create_engine", lambda: engine)
+    monkeypatch.setattr(jobs, "create_engine", lambda **_kwargs: engine)
     monkeypatch.setattr(jobs, "create_session_factory", lambda _engine: lambda: session)
     monkeypatch.setattr(jobs, "transition", transition)
     monkeypatch.setattr(jobs, "record_reproducibility", record_reproducibility)
@@ -832,7 +832,7 @@ def test_the_gate_runs_after_the_claim_rather_than_before_it(
     gate.prepare_images = prepare_images  # type: ignore[attr-defined]
 
     monkeypatch.setitem(sys.modules, "tcg_api.analysis.quality", gate)
-    monkeypatch.setattr(jobs, "create_engine", _FakeEngine)
+    monkeypatch.setattr(jobs, "create_engine", lambda **_kwargs: _FakeEngine())
     monkeypatch.setattr(jobs, "create_session_factory", lambda _engine: _FakeSession)
     monkeypatch.setattr(jobs, "transition", refuse_to_claim)
 
@@ -1098,7 +1098,7 @@ def test_an_unclaimed_delivery_writes_no_record(monkeypatch: pytest.MonkeyPatch)
     async def record_reproducibility(_db: Any, _id: Any, **_values: Any) -> None:
         written.append(True)
 
-    monkeypatch.setattr(jobs, "create_engine", _FakeEngine)
+    monkeypatch.setattr(jobs, "create_engine", lambda **_kwargs: _FakeEngine())
     monkeypatch.setattr(jobs, "create_session_factory", lambda _engine: _FakeSession)
     monkeypatch.setattr(jobs, "transition", refuse_to_claim)
     monkeypatch.setattr(jobs, "record_reproducibility", record_reproducibility)

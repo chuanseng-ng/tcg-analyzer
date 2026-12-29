@@ -536,9 +536,13 @@ market_observations = sa.Table(
     ),
     # History across cards, and what #51 resolves a snapshot with.
     sa.Index("ix_market_observations_observed_at", "observed_at"),
-    # ponytail: no index on `provider_id`. The only thing that would use one is
-    # the FK check on a provider DELETE, against a table holding one row. Add
-    # one if a query ever filters by provider.
+    # Accelerates temporal snapshot resolution (`provider_id`, `card_id`, `created_at <= cut`).
+    sa.Index(
+        "ix_market_observations_provider_card_created_at",
+        "provider_id",
+        "card_id",
+        "created_at",
+    ),
     comment=(
         "One price, for one card, from one provider, seen at one moment — spec §35. "
         "Append-only, enforced by trg_market_observations_immutable: a corrected price "
@@ -607,10 +611,7 @@ market_snapshots = sa.Table(
     # No `created_at` either: every other table has one because it records when a
     # row *landed* as distinct from when the data was made, and for a snapshot
     # those are the same instant — `generated_at` is both.
-    #
-    # ponytail: no index. `get_snapshot` is the primary key and `current_snapshot`
-    # sorts a table that gains one row a day. If snapshots ever stop being daily,
-    # the index is on `generated_at DESC`.
+    sa.Index("ix_market_snapshots_provider_generated_at", "provider_id", "generated_at"),
     comment=(
         "One immutable market snapshot — spec §36. It stores no observations: the "
         "snapshot *is* `generated_at`, and it comprises the observations from its "
@@ -790,6 +791,7 @@ market_ingestion_runs = sa.Table(
         unique=True,
         postgresql_where=sa.text("status = 'running'"),
     ),
+    sa.Index("ix_market_ingestion_runs_started_at", "started_at"),
     comment=(
         "One scheduled market ingestion run and what it did — issue #54. Not append-only: "
         "a row moves from `running` to its outcome. The coverage alert reads the counts."

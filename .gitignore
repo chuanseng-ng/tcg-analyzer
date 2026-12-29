@@ -280,10 +280,13 @@ next-env.d.ts
 !apps/**/lib/
 
 # ---------------------------------------------------------------------------
-# Environment
+# Environment & local curl cookie jars
 # ---------------------------------------------------------------------------
 .env.*
 !.env.example
+/jar
+/jar[0-9]*
+*.cookies
 
 # ---------------------------------------------------------------------------
 # Model weights — never commit. The project may be open-sourced later, so these

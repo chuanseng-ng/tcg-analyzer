@@ -55,6 +55,24 @@ def test_uvicorn_loggers_are_routed_through_the_same_pipeline() -> None:
         assert logger.propagate is True
 
 
+def test_stdlib_extra_fields_are_preserved_in_json_logs(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Stdlib `extra=` dicts from CLI/dataset modules must not be silently dropped."""
+    configure_logging(Settings(_env_file=None, log_format="json"))
+    capsys.readouterr()
+
+    logging.getLogger("tcg_api.datasets.test").info(
+        "dataset.imported",
+        extra={"dataset_version": "pokemon-condition-v0.2.0", "count": 28},
+    )
+
+    lines = _json_lines(capsys.readouterr().out, "dataset.imported")
+    assert len(lines) == 1
+    assert lines[0]["dataset_version"] == "pokemon-condition-v0.2.0"
+    assert lines[0]["count"] == 28
+
+
 # ---------------------------------------------------------------------------
 # The request line (#266)
 # ---------------------------------------------------------------------------

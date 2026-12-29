@@ -47,7 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from tcg_domain.dataset import DatasetSplit
 
 from tcg_api.datasets.fingerprints import near_duplicate_groups, read_fingerprints
-from tcg_api.datasets.tables import training_images
+from tcg_api.datasets.tables import dataset_members, dataset_versions, training_images
 
 __all__ = [
     "DEFAULT_PROPORTIONS",
@@ -55,6 +55,7 @@ __all__ = [
     "SplitAssignment",
     "assign_splits",
     "read_corpus",
+    "read_pinned_splits",
     "split_corpus",
 ]
 
@@ -144,6 +145,7 @@ def assign_splits(
     seed: int,
     near_duplicates: Iterable[frozenset[uuid.UUID]] = (),
     proportions: Sequence[tuple[DatasetSplit, int]] = DEFAULT_PROPORTIONS,
+    pinned: Mapping[uuid.UUID, DatasetSplit] | None = None,
 ) -> SplitAssignment:
     """Group the corpus, then hand each whole group to one split.
 
@@ -157,22 +159,26 @@ def assign_splits(
             identifiers that are not in `images` are ignored, because the hashes
             and the corpus are read in two statements and one can be ahead.
         proportions: The shares to aim at, as weights.
+        pinned: Optional prior split assignments (typically from previously
+            published dataset versions). Any group containing one or more pinned
+            images inherits that split intact so held-out test cards never leak
+            into training in a subsequent dataset version.
 
     Raises:
-        ValueError: If `proportions` is empty, names a split twice, or gives any
-            split a share that is not positive — a split nothing can be assigned
-            to is a partition with a hole in it.
+        ValueError: If `proportions` is empty, names a split twice, gives any
+            split a share that is not positive, or if one connected group spans
+            conflicting pinned splits.
 
-    The order groups are considered in is
+    The order unpinned groups are considered in is
     ``sha256(f"{seed}:{smallest member id}")`` rather than
     ``random.Random(seed).shuffle``. It is the same one line and it is stable
     across CPython versions, platforms and languages, which is what "reproduce
     this split years later" actually asks for; the Mersenne Twister's sequence is
     an implementation detail nobody promised.
 
-    Each group then goes to whichever split is furthest below its share, measured
-    as ``placed / weight`` in exact `Fraction`s and tied on declaration order.
-    Largest-first would balance marginally better and would make the seed
+    Each unpinned group then goes to whichever split is furthest below its share,
+    measured as ``placed / weight`` in exact `Fraction`s and tied on declaration
+    order. Largest-first would balance marginally better and would make the seed
     decorative, which `dataset_versions.split_seed` being NOT NULL says it is
     not.
     """
@@ -182,8 +188,26 @@ def assign_splits(
     placed: dict[DatasetSplit, int] = dict.fromkeys(weights, 0)
     order = {split: index for index, split in enumerate(weights)}
     assignment: dict[uuid.UUID, DatasetSplit] = {}
+    unpinned: list[frozenset[uuid.UUID]] = []
 
-    for group in sorted(groups, key=lambda members: _shuffle_key(seed, members)):
+    for group in groups:
+        group_pins = {pinned[member] for member in group if pinned and member in pinned}
+        if len(group_pins) > 1:
+            names = ", ".join(sorted(str(split) for split in group_pins))
+            raise ValueError(
+                f"group spans conflicting pinned splits ({names}); "
+                "refusing to merge previously separated splits"
+            )
+        if len(group_pins) == 1:
+            chosen = next(iter(group_pins))
+            if chosen in placed:
+                placed[chosen] += len(group)
+            for member in group:
+                assignment[member] = chosen
+        else:
+            unpinned.append(group)
+
+    for group in sorted(unpinned, key=lambda members: _shuffle_key(seed, members)):
         chosen = min(
             weights, key=lambda split: (Fraction(placed[split], weights[split]), order[split])
         )
@@ -292,11 +316,38 @@ async def read_corpus(connection: AsyncConnection) -> tuple[CorpusImage, ...]:
     )
 
 
+async def read_pinned_splits(connection: AsyncConnection) -> dict[uuid.UUID, DatasetSplit]:
+    """Read each previously published image's most recent split assignment.
+
+    Ordered by ``dataset_versions.ordinal DESC`` so when multiple versions exist,
+    the latest published assignment wins. Returns an empty mapping when no
+    dataset version has been published yet.
+    """
+    rows = await connection.execute(
+        sa.select(
+            dataset_members.c.training_image_id,
+            dataset_members.c.split,
+        )
+        .select_from(
+            dataset_members.join(
+                dataset_versions,
+                dataset_members.c.dataset_version_id == dataset_versions.c.id,
+            )
+        )
+        .order_by(dataset_versions.c.ordinal.desc(), dataset_members.c.training_image_id)
+    )
+    pinned: dict[uuid.UUID, DatasetSplit] = {}
+    for row in rows:
+        pinned.setdefault(row.training_image_id, DatasetSplit(row.split))
+    return pinned
+
+
 async def split_corpus(
     connection: AsyncConnection,
     *,
     seed: int,
     proportions: Sequence[tuple[DatasetSplit, int]] = DEFAULT_PROPORTIONS,
+    preserve_existing: bool = True,
 ) -> SplitAssignment:
     """Read the corpus and its fingerprints, and split it.
 
@@ -306,11 +357,20 @@ async def split_corpus(
     assignment uses. An image with no stored fingerprint is still assigned — the
     pass may not have run, or may have found no card in it, and neither is a
     reason to drop a row from the corpus.
+
+    When ``preserve_existing`` is ``True`` (the default), images already assigned
+    in a previously published dataset version keep their prior splits so held-out
+    test cards never leak into train across versions.
     """
     images = await read_corpus(connection)
     duplicates = near_duplicate_groups(await read_fingerprints(connection))
+    pinned = await read_pinned_splits(connection) if preserve_existing else None
     assignment = assign_splits(
-        images, seed=seed, near_duplicates=duplicates, proportions=proportions
+        images,
+        seed=seed,
+        near_duplicates=duplicates,
+        proportions=proportions,
+        pinned=pinned,
     )
 
     counts = assignment.counts

@@ -549,6 +549,7 @@ training_images = sa.Table(
         "withdrawal_code_hash",
         postgresql_where=sa.text("withdrawal_code_hash IS NOT NULL"),
     ),
+    sa.Index("ix_training_images_acquired_at", "acquired_at"),
     comment=(
         "One training image and the rights that came with it — spec §29's nine fields "
         "on the same row as the digest, which is what lets "

@@ -315,12 +315,22 @@ def _locate_judge_and_straighten(data: bytes) -> tuple[QualityReport, Normalized
     says it matters — the cost is that all three packages then take a numpy
     array instead of bytes, which is a worse contract for a worse reason.
     """
-    geometry = detect(data)
-    report = assess(data, geometry=geometry)
-    if not isinstance(geometry, CardGeometry) or report.status is QualityStatus.UNUSABLE:
-        return report, None
+    import cv2
+    import numpy as np
 
-    artifact = normalize(data, geometry)
+    colour = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if colour is not None:
+        geometry = detect(data, decoded=colour)
+        report = assess(data, geometry=geometry, decoded=colour)
+        if not isinstance(geometry, CardGeometry) or report.status is QualityStatus.UNUSABLE:
+            return report, None
+        artifact = normalize(data, geometry, decoded=colour)
+    else:
+        geometry = detect(data)
+        report = assess(data, geometry=geometry)
+        if not isinstance(geometry, CardGeometry) or report.status is QualityStatus.UNUSABLE:
+            return report, None
+        artifact = normalize(data, geometry)
     return report, artifact if isinstance(artifact, Normalized) else None
 
 
