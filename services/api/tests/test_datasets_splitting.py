@@ -370,6 +370,61 @@ def test_a_near_duplicate_group_naming_an_absent_image_is_ignored() -> None:
     assert set(assignment.assignment) == {image.training_image_id for image in corpus}
 
 
+def test_pinned_splits_never_move_when_new_copies_are_added() -> None:
+    """Publishing a later version over a growing corpus never leaks test -> train."""
+    initial = _distinct_copies(20)
+    first = assign_splits(initial, seed=SEED)
+
+    grown = [*initial, *_distinct_copies(20)]
+    second = assign_splits(grown, seed=SEED + 1, pinned=first.assignment)
+
+    for image in initial:
+        assert _split_of(second, image) == _split_of(first, image)
+    assert set(second.assignment) == {image.training_image_id for image in grown}
+
+
+def test_new_photograph_of_a_pinned_copy_inherits_its_copy_split() -> None:
+    """A newly photographed side of an already-pinned physical card joins its split."""
+    copy = uuid.uuid4()
+    front = _image(copy=copy)
+    corpus_v1 = [front, *_distinct_copies(15)]
+    first = assign_splits(corpus_v1, seed=SEED)
+
+    back = _image(copy=copy)
+    second = assign_splits([*corpus_v1, back], seed=SEED, pinned=first.assignment)
+
+    assert _split_of(second, back) == _split_of(first, front)
+
+
+def test_pinned_counts_seed_deficit_balancing_for_new_groups() -> None:
+    """New groups fill the remaining share deficit left by already-pinned groups."""
+    existing = _distinct_copies(10)
+    all_pinned_train = {image.training_image_id: DatasetSplit.TRAIN for image in existing}
+    additions = _distinct_copies(4)
+
+    result = assign_splits([*existing, *additions], seed=SEED, pinned=all_pinned_train)
+
+    assert result.counts[DatasetSplit.VALIDATION] >= 1
+    assert result.counts[DatasetSplit.TEST] >= 1
+
+
+def test_conflicting_pins_inside_one_group_are_refused() -> None:
+    """Two images merged into one group with conflicting prior splits fail loudly."""
+    copy = uuid.uuid4()
+    a = _image(copy=copy)
+    b = _image(copy=copy)
+
+    with pytest.raises(ValueError, match="conflicting"):
+        assign_splits(
+            [a, b],
+            seed=SEED,
+            pinned={
+                a.training_image_id: DatasetSplit.TRAIN,
+                b.training_image_id: DatasetSplit.TEST,
+            },
+        )
+
+
 # ---------------------------------------------------------------------------
 # Against a live database
 # ---------------------------------------------------------------------------
